@@ -1,4 +1,6 @@
 using System.Text.RegularExpressions;
+using System.Security.Cryptography;
+using System.Text;
 using GameCloudSync.Core.Services;
 
 namespace GameCloudSync.Core.Util;
@@ -7,7 +9,8 @@ public static partial class FileUtil
 {
     // Stage beside the save directory so the final rename stays on the same volume.
     public static async Task RestoreDirectoryAsync(string destination,
-        Func<string, Task> prepare, CancellationToken ct = default, string? expectedSave = null)
+        Func<string, Task> prepare, CancellationToken ct = default, string? expectedSave = null,
+        string? expectedContent = null)
     {
         var target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination));
         var parent = Path.GetDirectoryName(target)
@@ -17,12 +20,15 @@ public static partial class FileUtil
         var previous = Path.Combine(parent, $".gcs-previous-{Guid.NewGuid():N}");
         ct.ThrowIfCancellationRequested();
         expectedSave ??= SaveFingerprint(target);
+        expectedContent ??= ContentFingerprint(target, ct);
         try
         {
             await prepare(staging);
             ct.ThrowIfCancellationRequested();
             if (!EnumerateTree(staging).OfType<FileInfo>().Any())
                 throw new InvalidDataException(Localization.T("Err.RestoreEmpty"));
+            if (ContentFingerprint(target, ct) != expectedContent)
+                throw new IOException(Localization.T("Err.SaveChanged"));
             EnsureUnchanged(target, expectedSave);
             ct.ThrowIfCancellationRequested();
             if (Directory.Exists(target))
@@ -50,6 +56,33 @@ public static partial class FileUtil
 
     // Treat missing and empty as "no saves", but never suppress an enumeration error.
     public static string SaveFingerprint(string folder) => Directory.Exists(folder) ? Fingerprint(folder) : "";
+
+    // Games can reuse a fixed-size slot and preserve its old timestamp. Read the bytes before
+    // destructive replacement. Routine status checks only need the much cheaper metadata.
+    public static string ContentFingerprint(string folder, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!Directory.Exists(folder)) return "";
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[64 * 1024];
+        var empty = true;
+        foreach (var file in EnumerateTree(folder).OfType<FileInfo>().OrderBy(f => f.FullName, StringComparer.Ordinal))
+        {
+            ct.ThrowIfCancellationRequested();
+            empty = false;
+            var relative = Path.GetRelativePath(folder, file.FullName);
+            hash.AppendData(Encoding.UTF8.GetBytes($"{relative}|{file.Length}\n"));
+            using var input = new FileStream(file.FullName, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.SequentialScan);
+            int read;
+            while ((read = input.Read(buffer)) > 0)
+            {
+                ct.ThrowIfCancellationRequested();
+                hash.AppendData(buffer.AsSpan(0, read));
+            }
+        }
+        return empty ? "" : Convert.ToHexString(hash.GetHashAndReset());
+    }
 
     public static void EnsureUnchanged(string folder, string expected)
     {

@@ -11,6 +11,7 @@ public sealed record SyncPlan(SyncStatus Status, BackupSource? Source, long Loca
     public bool CloudVersionsDiffer { get; init; }
     public bool NeedsManualSync { get; init; }
     public string GameName { get; init; } = "";
+    public RestoreReview? Review { get; init; }
     public bool CanRestoreInBatch => Source is not null &&
         Status.Kind is SyncStatusKind.CloudNew or SyncStatusKind.Synced;
 
@@ -28,7 +29,7 @@ public sealed partial class BackupService
 {
     /// <summary>Read all configured destinations before choosing a direction, regardless of download preference.</summary>
     public async Task<SyncPlan> PlanSyncAsync(GameConfig game, AppConfig config, string password,
-        string? preference = null, CancellationToken ct = default)
+        string? preference = null, CancellationToken ct = default, bool reviewRestore = false)
     {
         ct.ThrowIfCancellationRequested();
         var nameError = GameNames.Validate(game.Name, Array.Empty<GameConfig>());
@@ -89,9 +90,15 @@ public sealed partial class BackupService
         var status = targets.Count == 0
             ? new SyncStatus(Localization.T("Status.NoTarget"), SyncStatusKind.NotConfigured)
             : CompareVersions(game, local, odTime, wdTime, od != null, wd != null, last);
+        var review = reviewRestore && source != null &&
+            status.Kind is SyncStatusKind.CloudNew or SyncStatusKind.Conflict or SyncStatusKind.Synced
+            ? ReviewRestore(game, config, source, ct) : null;
+        if (review != null && (review.LocalFingerprint != fingerprint ||
+            (source == od && review.SourceTime != odTime)))
+            throw new IOException(Localization.T("Sync.Recheck"));
         return new SyncPlan(status, source, local, source == od ? odTime : wdTime, fingerprint, baseline,
             od?.Path, wd?.Path, location.Save, location.CloudRoot, location.WebDavUrl, location.WebDavUsername,
-            location.Methods) { GameName = location.Name, CloudVersionsDiffer = od != null && wd != null &&
+            location.Methods) { Review = review, GameName = location.Name, CloudVersionsDiffer = od != null && wd != null &&
                 Math.Abs(odTime - wdTime) > Constants.SyncThresholdSeconds };
     }
 

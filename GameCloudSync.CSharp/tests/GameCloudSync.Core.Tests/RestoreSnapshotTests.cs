@@ -152,6 +152,30 @@ public sealed class RestoreSnapshotTests : IDisposable
     }
 
     [Fact]
+    public async Task GameRewritesSameSizeAndTimeDuringDownload_PreservesNewContent()
+    {
+        var slot = Path.Combine(_save, "slot.sav");
+        File.WriteAllText(slot, "AAAA");
+        var time = File.GetLastWriteTimeUtc(slot);
+        var server = new FakeWebDavServer();
+        server.Respond = req =>
+        {
+            if (req.Method.Method == "PROPFIND")
+                return Task.FromResult<HttpResponseMessage?>(FakeWebDavServer.Listing("/dav/game/save_test/slot.sav"));
+            File.WriteAllText(slot, "BBBB");
+            File.SetLastWriteTimeUtc(slot, time);
+            return Task.FromResult<HttpResponseMessage?>(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                { Content = new StringContent("download") });
+        };
+        _config.WebDavUrl = server.Url;
+        var service = server.CreateBackupService(Path.Combine(_root, "snapshots"));
+        await Assert.ThrowsAsync<IOException>(() =>
+            service.RestoreFromWebDavAsync(_game, "save_test", _config, "", _ => { }));
+        Assert.Equal("BBBB", LocalSave());
+        Assert.Empty(Directory.GetDirectories(_root, ".gcs-*"));
+    }
+
+    [Fact]
     public async Task RollbackStateUnavailable_RefusesBeforeReplacingOriginal()
     {
         var unavailable = new SyncBaselineStore(Path.Combine(_root, "missing-state-dir"));

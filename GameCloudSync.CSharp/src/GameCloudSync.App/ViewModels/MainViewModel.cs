@@ -482,11 +482,27 @@ public sealed class MainViewModel : ObservableObject
         return sources;
     }
 
-    /// <summary>The question asked before a backup overwrites the local save: both times, and which side is newer.</summary>
-    public string RestoreConfirmMessage(GameItemViewModel item, BackupSource source)
+    public async Task<RestoreReview?> ReviewRestoreAsync(GameItemViewModel item, BackupSource source)
     {
-        var localTs = FileUtil.GetLatestMTime(item.Game.Save);
-        var cloudTs = BackupService.GetBackupMTime(source);
+        if (!CanAct || !Games.Contains(item)) return null;
+        var ct = BeginBusy(Localization.T("Busy.Restoring", item.Name));
+        try
+        {
+            return await Task.Run(() => _backupService.ReviewRestore(item.Game, _config, source, ct), ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            AppendLog(Localization.T("Log.RestoreCancelled", item.Name));
+            return null;
+        }
+        finally { EndBusy(); }
+    }
+
+    /// <summary>The question asked before a backup overwrites the local save: both times, and which side is newer.</summary>
+    public string RestoreConfirmMessage(GameItemViewModel item, BackupSource source, RestoreReview review)
+    {
+        var localTs = review.LocalTime;
+        var cloudTs = review.SourceTime;
         var localStr = localTs > 0 ? RelativeTime.FormatUnix(localTs) : Localization.T("Msg.RestoreNoLocal");
         var cloudStr = cloudTs > 0 ? RelativeTime.FormatUnix(cloudTs) : Localization.T("Msg.RestoreUnknown");
         var headline = localTs == 0
@@ -502,27 +518,28 @@ public sealed class MainViewModel : ObservableObject
                Localization.T("Msg.RestoreAsk");
     }
 
-    private Task RestoreCoreAsync(GameConfig game, BackupSource source, CancellationToken ct) =>
+    private Task RestoreCoreAsync(GameConfig game, BackupSource source, CancellationToken ct, RestoreReview? review = null) =>
         source.Method == Constants.MethodOneDrive
-            ? _backupService.RestoreFromOneDriveAsync(game, Path.GetFileName(source.Path), _config, AppendLog, ct)
-            : _backupService.RestoreFromWebDavAsync(game, source.Path, _config, _webDavPassword, AppendLog, ct);
+            ? _backupService.RestoreFromOneDriveAsync(game, Path.GetFileName(source.Path), _config, AppendLog, ct, review: review)
+            : _backupService.RestoreFromWebDavAsync(game, source.Path, _config, _webDavPassword, AppendLog, ct, review: review);
 
     /// <returns>False when the user cancelled before the save was replaced.</returns>
-    public Task<bool> RestoreFromSourceAsync(GameItemViewModel item, BackupSource source) =>
-        RunRestoreAsync(item, ct => RestoreCoreAsync(item.Game, source, ct));
+    public Task<bool> RestoreFromSourceAsync(GameItemViewModel item, BackupSource source, RestoreReview review) =>
+        RunRestoreAsync(item, ct => RestoreCoreAsync(item.Game, source, ct, review));
 
     /// <returns>False when the user cancelled before the save was replaced.</returns>
-    public Task<bool> RestoreFromHistoryAsync(GameItemViewModel item, string backupName, bool webDav) =>
+    public Task<bool> RestoreFromHistoryAsync(GameItemViewModel item, string backupName, bool webDav, RestoreReview review) =>
         RunRestoreAsync(item, ct => webDav
-            ? _backupService.RestoreFromWebDavAsync(item.Game, backupName, _config, _webDavPassword, AppendLog, ct, fromHistory: true)
-            : _backupService.RestoreFromOneDriveAsync(item.Game, backupName, _config, AppendLog, ct, fromHistory: true));
+            ? _backupService.RestoreFromWebDavAsync(item.Game, backupName, _config, _webDavPassword, AppendLog, ct, fromHistory: true, review)
+            : _backupService.RestoreFromOneDriveAsync(item.Game, backupName, _config, AppendLog, ct, fromHistory: true, review));
 
     /// <returns>False when the user cancelled before the save was replaced.</returns>
-    public Task<bool> RestoreFromSnapshotAsync(GameItemViewModel item, string snapshotPath) =>
-        RunRestoreAsync(item, ct => _backupService.RestoreFromSnapshotAsync(item.Game, snapshotPath, AppendLog, ct, _config));
+    public Task<bool> RestoreFromSnapshotAsync(GameItemViewModel item, string snapshotPath, RestoreReview review) =>
+        RunRestoreAsync(item, ct => _backupService.RestoreFromSnapshotAsync(item.Game, snapshotPath, AppendLog, ct, _config, review));
 
     private async Task<bool> RunRestoreAsync(GameItemViewModel item, Func<CancellationToken, Task> restore)
     {
+        if (!CanAct || !Games.Contains(item)) return false;
         var ct = BeginBusy(Localization.T("Busy.Restoring", item.Name));
         try
         {
@@ -568,7 +585,7 @@ public sealed class MainViewModel : ObservableObject
                     await _monitoring.DuringRestoreAsync(item.Game, () => Task.Run(async () =>
                     {
                         await _backupService.VerifyPlanAsync(item.Game, _config, _webDavPassword, check, ct);
-                        await RestoreCoreAsync(item.Game, check.Source!, ct);
+                        await RestoreCoreAsync(item.Game, check.Source!, ct, check.Review);
                     }, ct), ct);
                     item.SetLastFailure(null);
                     restored++;
@@ -899,8 +916,10 @@ public sealed class MainViewModel : ObservableObject
             AppendLog(Localization.T("Log.AutoSyncGameFailed", game.Name, plan.Status.Detail ?? plan.Status.Text));
             return;
         }
+        RestoreReview? review = null;
         if (wasConflict && plan.Source is { } source)
         {
+            review = _backupService.ReviewRestore(game, _config, source);
             AppendLog(Localization.T("Log.AutoSyncConflict", game.Name));
             var answer = await AskConflictAsync(new SyncConflict(game, plan.LocalTime, plan.CloudTime, plan.Baseline, source));
             if (answer == ConflictChoice.Skip)
@@ -926,13 +945,16 @@ public sealed class MainViewModel : ObservableObject
                 await _backupService.VerifyPlanAsync(game, _config, _webDavPassword, plan);
                 if (!_config.Games.Contains(game) || game.Paused)
                     throw new IOException(Localization.T("Sync.Recheck"));
-                await RestoreCoreAsync(game, plan.Source, CancellationToken.None);
+                await RestoreCoreAsync(game, plan.Source, CancellationToken.None, review);
             });
             RunOnUi(() => Games.FirstOrDefault(g => ReferenceEquals(g.Game, game))?.SetLastFailure(null));
             return;
         }
         await _backupService.VerifyPlanAsync(game, _config, _webDavPassword, plan);
         if (!_config.Games.Contains(game) || game.Paused) return;
+        if (review != null && (FileUtil.ContentFingerprint(game.Save) != review.LocalContent ||
+            (review.Method == Constants.MethodOneDrive && FileUtil.ContentFingerprint(review.Source) != review.SourceContent)))
+            throw new IOException(Localization.T("Sync.Recheck"));
         AppendLog(Localization.T(wasConflict ? "Log.ConflictKeepLocal" : "Log.AutoSyncUpload", game.Name));
         var result = await _backupService.RunBackupAsync(game, _config, _webDavPassword, AppendLog,
             preservePrevious: wasConflict);

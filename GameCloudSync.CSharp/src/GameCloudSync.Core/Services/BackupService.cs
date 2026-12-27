@@ -361,13 +361,14 @@ public sealed partial class BackupService
         AppConfig config,
         Action<string> log,
         CancellationToken ct = default,
-        bool fromHistory = false)
+        bool fromHistory = false, RestoreReview? review = null)
     {
         ValidateHistoryEntry(game, backupName, config, webDav: false);
         ValidateRestoreLocation(game, config);
         var backupPath = Path.Combine(config.CloudRoot, game.Name, backupName);
         await RestoreWithSnapshotAsync(game, config.CloudRoot, log,
-            staging => CopyRestoreSourceAsync(backupPath, staging, ct), ct, fromHistory);
+            staging => CopyRestoreSourceAsync(backupPath, staging, ct, review), ct, fromHistory,
+            review?.Verify(game, config, Constants.MethodOneDrive, backupPath));
         RememberRestored(game, fromHistory);
         log(Localization.T("Log.RestoreOdDone", game.Name, backupName));
     }
@@ -379,7 +380,7 @@ public sealed partial class BackupService
         string webDavPassword,
         Action<string> log,
         CancellationToken ct = default,
-        bool fromHistory = false)
+        bool fromHistory = false, RestoreReview? review = null)
     {
         ValidateHistoryEntry(game, backupName, config, webDav: true);
         ValidateRestoreLocation(game, config);
@@ -394,7 +395,7 @@ public sealed partial class BackupService
             if (count == 0)
                 throw new InvalidOperationException(Localization.T("Log.RestoreWdEmpty", remoteDir));
             FileUtil.ApplyBackupMTime(backupName, staging);
-        }, ct, fromHistory);
+        }, ct, fromHistory, review?.Verify(game, config, Constants.MethodWebDav, backupName));
         RememberRestored(game, fromHistory);
         log(Localization.T("Log.RestoreWdDone", count));
         log(Localization.T("Log.RestoreWdDoneFull", game.Name, backupName));
@@ -429,31 +430,39 @@ public sealed partial class BackupService
     }
 
     public async Task RestoreFromSnapshotAsync(GameConfig game, string snapshotPath, Action<string> log,
-        CancellationToken ct = default, AppConfig? config = null)
+        CancellationToken ct = default, AppConfig? config = null, RestoreReview? review = null)
     {
         if (config != null) ValidateRestoreLocation(game, config);
+        ValidateSnapshotPath(game, snapshotPath);
+        // The current save is snapshotted too, so undoing a restore can itself be undone.
+        await RestoreWithSnapshotAsync(game, config?.CloudRoot ?? "", log,
+            staging => CopyRestoreSourceAsync(snapshotPath, staging, ct, review), ct,
+            protectRollback: true, review?.Verify(game, config, RestoreReview.Snapshot, snapshotPath));
+        _baselines?.Pending.Clear(game.Name);
+        log(Localization.T("Log.SnapshotRestored", game.Name, Path.GetFileName(snapshotPath)));
+    }
+
+    private void ValidateSnapshotPath(GameConfig game, string snapshotPath)
+    {
         if (SnapshotDirFor(game) is not { } parent ||
             !string.Equals(Path.GetDirectoryName(Path.GetFullPath(snapshotPath)), Path.GetFullPath(parent),
                 StringComparison.OrdinalIgnoreCase) ||
             !IsSnapshot(snapshotPath))
             throw new InvalidDataException(Localization.T("Hist.InvalidName", Path.GetFileName(snapshotPath)));
-        // The current save is snapshotted too, so undoing a restore can itself be undone.
-        await RestoreWithSnapshotAsync(game, config?.CloudRoot ?? "", log,
-            staging => CopyRestoreSourceAsync(snapshotPath, staging, ct), ct, protectRollback: true);
-        _baselines?.Pending.Clear(game.Name);
-        log(Localization.T("Log.SnapshotRestored", game.Name, Path.GetFileName(snapshotPath)));
     }
 
-    private static async Task CopyRestoreSourceAsync(string source, string staging, CancellationToken ct)
+    private static async Task CopyRestoreSourceAsync(string source, string staging, CancellationToken ct,
+        RestoreReview? review = null)
     {
         var before = FileUtil.Fingerprint(source);
         await FileUtil.CopyDirectoryAsync(source, staging, ct);
-        if (FileUtil.Fingerprint(source) != before)
+        if (FileUtil.Fingerprint(source) != before || (review != null &&
+            (review.SourceFingerprint != before || FileUtil.ContentFingerprint(staging, ct) != review.SourceContent)))
             throw new IOException(Localization.T("Err.BackupChanged"));
     }
 
     private async Task RestoreWithSnapshotAsync(GameConfig game, string cloudRoot, Action<string> log,
-        Func<string, Task> prepare, CancellationToken ct, bool protectRollback)
+        Func<string, Task> prepare, CancellationToken ct, bool protectRollback, RestoreReview? review)
     {
         // A restore replaces the whole folder, so refuse one that is far bigger than a game's save.
         var pathError = SavePathPolicy.Validate(game.Save, game.Name, cloudRoot);
@@ -464,7 +473,10 @@ public sealed partial class BackupService
             throw new InvalidOperationException(Localization.T("SavePath.SnapshotOverlap"));
         ct.ThrowIfCancellationRequested();
         var before = FileUtil.SaveFingerprint(game.Save);
-        var snapshot = before.Length == 0 ? null : await CreateRestoreSnapshotAsync(game, before, ct);
+        if (review != null && before != review.LocalFingerprint)
+            throw new IOException(Localization.T("Err.SaveChanged"));
+        var content = review?.LocalContent ?? FileUtil.ContentFingerprint(game.Save, ct);
+        var snapshot = before.Length == 0 ? null : await CreateRestoreSnapshotAsync(game, before, content, ct);
         Action? undoProtection = null;
         try
         {
@@ -473,7 +485,7 @@ public sealed partial class BackupService
                 await prepare(staging);
                 if (protectRollback)
                     undoProtection = _baselines?.ProtectRollback(game.Name);
-            }, ct, before);
+            }, ct, before, content);
         }
         catch
         {
@@ -493,7 +505,7 @@ public sealed partial class BackupService
         catch (Exception ex) { log(Localization.T("Log.CleanupFailed", game.Name, Constants.RestoreSnapshotDir, ex.Message)); }
     }
 
-    private async Task<string?> CreateRestoreSnapshotAsync(GameConfig game, string expected, CancellationToken ct)
+    private async Task<string?> CreateRestoreSnapshotAsync(GameConfig game, string expected, string content, CancellationToken ct)
     {
         var dir = SnapshotDirFor(game);
         if (dir is null)
@@ -503,6 +515,8 @@ public sealed partial class BackupService
         {
             await FileUtil.CopyDirectoryAsync(game.Save, staging, ct);
             FileUtil.EnsureUnchanged(game.Save, expected);
+            if (FileUtil.ContentFingerprint(staging, ct) != content)
+                throw new IOException(Localization.T("Err.SaveChanged"));
             ct.ThrowIfCancellationRequested();
             var stamp = DateTime.Now;
             string path;

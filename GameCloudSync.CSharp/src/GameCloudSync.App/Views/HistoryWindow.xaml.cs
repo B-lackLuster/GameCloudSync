@@ -140,14 +140,15 @@ public partial class HistoryWindow : Window, INotifyPropertyChanged
             ? new BackupSource($"WebDAV · {item.Name}", Constants.MethodWebDav, item.Name)
             : new BackupSource($"OneDrive · {item.Name}", Constants.MethodOneDrive,
                 Path.Combine(_vm.Config.CloudRoot, _game.Game.Name, item.Name));
-        if (MessageBox.Show(this, _vm.RestoreConfirmMessage(_game, source) + "\n\n" + Localization.T("Status.RollbackHint"), Localization.T("Msg.RestoreConfirmTitle"),
-                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
-        {
-            return;
-        }
         try
         {
-            if (!LocationIsCurrent() || !_vm.CanAct || !await _vm.RestoreFromHistoryAsync(_game, item.Name, webDav) ||
+            var review = await _vm.ReviewRestoreAsync(_game, source);
+            if (review == null || _lifetime.IsCancellationRequested ||
+                MessageBox.Show(this, _vm.RestoreConfirmMessage(_game, source, review) + "\n\n" +
+                    Localization.T("Status.RollbackHint"), Localization.T("Msg.RestoreConfirmTitle"),
+                    MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                return;
+            if (!LocationIsCurrent() || !_vm.CanAct || !await _vm.RestoreFromHistoryAsync(_game, item.Name, webDav, review) ||
                 _lifetime.IsCancellationRequested)
                 return;
             MessageBox.Show(this, Localization.T("Hist.RestoreSuccess", _game.Name, item.Name) + "\n\n" +
