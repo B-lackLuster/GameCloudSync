@@ -102,6 +102,9 @@ public static class SavePathPolicy
         static bool Overlaps(string a, string b) => IsSameOrAncestor(a, b) || IsSameOrAncestor(b, a);
         if (backups != null && Overlaps(candidate, backups))
             return Describe(SavePathError.ContainsBackupFolder);
+        if (backups != null && DirectoryIdentity(Path.Combine(cloudRoot, Constants.CloudConfigBackupDir)) is { } settings
+            && Overlaps(candidate, settings))
+            return Localization.T("SavePath.OtherBackups", Constants.CloudConfigBackupDir);
         foreach (var other in others)
         {
             var existing = DirectoryIdentity(other.Save);

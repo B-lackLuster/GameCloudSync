@@ -681,10 +681,10 @@ public sealed class MainViewModel : ObservableObject
         await _cloudConfigService.BackupConfigToCloudAsync(_config, _webDavPassword, AppendLog);
     }
 
-    public async Task<List<CloudConfigSummary>> ListConfigSourcesAsync()
-    {
-        return await _cloudConfigService.ListLatestSourcesAsync(_config, _webDavPassword);
-    }
+    public Task<CloudConfigSummary> LoadConfigSourceAsync(bool webDav, CancellationToken ct) =>
+        Task.Run(() => webDav
+            ? _cloudConfigService.LoadWebDavLatestAsync(_config, _webDavPassword, ct)
+            : _cloudConfigService.LoadOneDriveLatestAsync(_config, ct), ct);
 
     public async Task CheckCloudConfigAsync()
     {
@@ -742,7 +742,7 @@ public sealed class MainViewModel : ObservableObject
     /// Cloud games this device doesn't have yet. Names are compared like the folders they map to
     /// (case-insensitively), and names that can't be a folder name are skipped.
     /// </summary>
-    private List<GameConfig> NewCloudGames(IEnumerable<GameConfig> cloudGames, bool logInvalid)
+    internal List<GameConfig> NewCloudGames(IEnumerable<GameConfig> cloudGames, bool logInvalid)
     {
         var known = _config.Games.Select(g => g.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var result = new List<GameConfig>();

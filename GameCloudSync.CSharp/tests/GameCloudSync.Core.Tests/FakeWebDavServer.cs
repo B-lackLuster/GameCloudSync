@@ -39,6 +39,9 @@ internal sealed class FakeWebDavServer
     public BackupService CreateBackupService(string? snapshotRoot = null, SyncBaselineStore? baselines = null) =>
         new((url, password) => new WebDavClient(url, "", password, messageHandler: new Handler(this)), snapshotRoot, baselines);
 
+    public CloudConfigService CreateCloudConfigService() =>
+        new((url, password) => new WebDavClient(url, "", password, messageHandler: new Handler(this), retryDelay: TimeSpan.Zero));
+
     private async Task<HttpResponseMessage> HandleAsync(HttpRequestMessage request, CancellationToken ct)
     {
         string? Header(string name) => request.Headers.TryGetValues(name, out var values) ? values.FirstOrDefault() : null;

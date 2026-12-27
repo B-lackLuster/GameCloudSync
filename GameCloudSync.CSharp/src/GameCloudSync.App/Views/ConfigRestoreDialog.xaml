@@ -18,13 +18,14 @@
                    Margin="0,0,0,12" />
 
         <ListBox x:Name="SourceList" Grid.Row="1" Style="{StaticResource HistoryListBox}"
-                 SelectionMode="Single" MouseDoubleClick="OnRestore">
+                 SelectionMode="Single" MouseDoubleClick="OnRestore" SelectionChanged="OnSourceChanged"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
             <ListBox.ItemTemplate>
                 <DataTemplate>
                     <Grid>
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="110" />
-                            <ColumnDefinition Width="200" />
+                            <ColumnDefinition Width="88" />
+                            <ColumnDefinition Width="216" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
                         <TextBlock Grid.Column="0" Text="{Binding Source}" FontSize="13" FontWeight="SemiBold"
@@ -32,6 +33,7 @@
                         <TextBlock Grid.Column="1" Text="{Binding Summary}" FontSize="12.5"
                                    Foreground="{StaticResource TextSecBrush}" />
                         <TextBlock Grid.Column="2" Text="{Binding Status}" FontSize="12.5"
+                                   TextWrapping="Wrap" ToolTip="{Binding Status}"
                                    Foreground="{StaticResource TextSecBrush}" HorizontalAlignment="Right" />
                     </Grid>
                 </DataTemplate>
@@ -39,7 +41,8 @@
         </ListBox>
 
         <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
-            <Button Content="{Binding [Btn.RestoreSource], Source={x:Static loc:Localization.Instance}}" Style="{StaticResource PrimaryButton}" Click="OnRestore"
+            <Button x:Name="RestoreButton" IsEnabled="False"
+                    Content="{Binding [Btn.RestoreSource], Source={x:Static loc:Localization.Instance}}" Style="{StaticResource PrimaryButton}" Click="OnRestore"
                     Margin="0,0,10,0" />
             <Button Content="{Binding [Common.Cancel], Source={x:Static loc:Localization.Instance}}" Style="{StaticResource SecondaryButton}" IsCancel="True"
                     Click="OnCancel" />

@@ -1054,10 +1054,7 @@ public partial class MainWindow : Window
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        var localNames = _vm.Config.Games.Select(g => g.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var newGames = games.Where(g => !localNames.Contains(g.Name)
-            && GameNames.Validate(g.Name, Array.Empty<GameConfig>()) == GameNameError.None
-            && _vm.SavePathProblem(g) is null).ToList();
+        var newGames = _vm.NewCloudGames(games, logInvalid: true);
         if (newGames.Count == 0)
         {
             MessageBox.Show(this, Localization.T("CfgRestore.NoNew", source, games.Count), Localization.T("Common.Info"),

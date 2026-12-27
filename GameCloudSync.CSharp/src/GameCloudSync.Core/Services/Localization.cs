@@ -299,13 +299,15 @@ public sealed class Localization : INotifyPropertyChanged
 
         // Cloud config restore
         ["CfgRestore.Title"] = "从云端恢复配置",
-        ["CfgRestore.Prompt"] = "请选择配置来源（每个来源只显示最新配置）：",
+        ["CfgRestore.Prompt"] = "选择要恢复的游戏列表，每个来源显示最近一份可读取的配置。",
+        ["CfgRestore.Fallback"] = "已跳过 {0} 份损坏或空的配置，显示较早版本",
+        ["CfgRestore.Unreadable"] = "配置损坏或为空，没有可恢复的游戏",
         ["CfgRestore.SelectFirst"] = "请先选择一个配置来源。",
         ["CfgRestore.NoGames"] = "{0} 当前没有可恢复的游戏配置。",
-        ["CfgRestore.NoNew"] = "{0} 最新配置中没有新游戏。\n\n云端共 {1} 个游戏，本地已全部匹配。",
+        ["CfgRestore.NoNew"] = "{0} 的 {1} 个游戏中没有可新增的项目。已有游戏会保留，路径冲突或无效的项目可在日志中查看。",
         ["CfgRestore.CompareTitle"] = "云端配置对比",
         ["CfgRestore.Header"] = "来源: {0}   ←  {1}\n\n☁ 云端配置中共有 {2} 个游戏\n⇩ 将新增 {3} 个游戏\n",
-        ["CfgRestore.Existing"] = "✓ 本地已有 {0} 个匹配 (保持不变)\n\n⚠ 本次只添加新游戏，不会修改任何已有游戏配置。\n是否下载？",
+        ["CfgRestore.Existing"] = "跳过 {0} 个已有、重复或无效的项目。\n\n只添加新游戏，保留本机已有设置。是否继续？",
         ["CfgRestore.Done"] = "已从云端配置导入 {0} 个新游戏。",
         ["CfgRestore.Summary"] = "{0}  ←  {1} 个游戏",
 
@@ -913,13 +915,15 @@ public sealed class Localization : INotifyPropertyChanged
         ["Pick.WebDavFirst"] = "WebDAV first",
 
         ["CfgRestore.Title"] = "Restore Config from Cloud",
-        ["CfgRestore.Prompt"] = "Choose a config source (only the latest config is shown for each source):",
+        ["CfgRestore.Prompt"] = "Choose the latest readable game list from either source.",
+        ["CfgRestore.Fallback"] = "Showing an earlier version. Skipped {0} empty or damaged copies.",
+        ["CfgRestore.Unreadable"] = "No games to restore. The configuration files are empty or damaged.",
         ["CfgRestore.SelectFirst"] = "Select a config source first.",
         ["CfgRestore.NoGames"] = "{0} has no restorable game config.",
-        ["CfgRestore.NoNew"] = "{0} latest config has no new games.\n\nCloud has {1} games and all of them already exist locally.",
+        ["CfgRestore.NoNew"] = "None of the {1} games on {0} can be added. Existing games were kept. See the log for invalid or overlapping paths.",
         ["CfgRestore.CompareTitle"] = "Cloud Config Comparison",
         ["CfgRestore.Header"] = "Source: {0}   ←  {1}\n\n☁ Cloud config has {2} games\n⇩ {3} new game(s) will be added\n",
-        ["CfgRestore.Existing"] = "✓ {0} existing game(s) (kept unchanged)\n\n⚠ Only new games will be added; existing game settings will not be modified.\nDownload?",
+        ["CfgRestore.Existing"] = "Skipped {0} existing, duplicate or invalid entries.\n\nOnly new games will be added. Existing settings will be kept. Continue?",
         ["CfgRestore.Done"] = "Imported {0} new game(s) from the cloud config.",
         ["CfgRestore.Summary"] = "{0}  ←  {1} game(s)",
 

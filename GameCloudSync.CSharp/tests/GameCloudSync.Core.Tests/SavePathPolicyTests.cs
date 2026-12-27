@@ -102,6 +102,14 @@ public class SavePathPolicyTests
     }
 
     [Fact]
+    public void CloudConfigStorageIsReservedEvenWhenTheLibraryIsEmpty()
+    {
+        const string cloud = @"D:\Cloud";
+        Assert.NotNull(SavePathPolicy.OverlapProblem(
+            Path.Combine(cloud, Constants.CloudConfigBackupDir, "profile"), "game", cloud, []));
+    }
+
+    [Fact]
     public void SaveFolderBesideTheBackups_IsFine()
     {
         const string cloud = @"D:\OneDrive\GameBackups";
