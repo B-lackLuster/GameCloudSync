@@ -44,6 +44,30 @@ public sealed class BackupFailureTests : IDisposable
 
     // ---------------- Backup runs ----------------
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EmptySave_NeverReplacesTheLastGoodBackup(bool dual)
+    {
+        var server = new FakeWebDavServer();
+        var config = new AppConfig { CloudRoot = _cloud, WebDavUrl = server.Url };
+        var game = dual ? Game("onedrive", "webdav") : Game("onedrive");
+        game.MaxBackups = 1;
+        var old = Path.Combine(_cloud, "game", "save_20260101_120000");
+        Directory.CreateDirectory(old);
+        File.WriteAllText(Path.Combine(old, "slot.sav"), "last good copy");
+        game.Save = Path.Combine(_root, "empty");
+        Directory.CreateDirectory(game.Save);
+
+        var result = await server.CreateBackupService().RunBackupAsync(game, config, "", NoLog);
+
+        Assert.True(result.HasFailures);
+        Assert.Empty(result.Succeeded);
+        Assert.Empty(server.Requests);
+        Assert.Equal(old, Assert.Single(Directory.GetDirectories(Path.Combine(_cloud, "game"))));
+        Assert.Equal("last good copy", File.ReadAllText(Path.Combine(old, "slot.sav")));
+    }
+
     [Fact]
     public void TargetsFor_ListsTheConfiguredTargetsInTheOrderTheyRun()
     {

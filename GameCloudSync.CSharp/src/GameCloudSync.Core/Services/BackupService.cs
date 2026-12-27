@@ -124,8 +124,7 @@ public sealed class BackupService
                 snapshot = Path.Combine(Path.GetTempPath(), $"gcs_snapshot_{Guid.NewGuid():N}");
                 try
                 {
-                    if (!await FileUtil.CopyDirectoryConsistentAsync(game.Save, snapshot, ct))
-                        log(Localization.T("Log.BackupUnstable", game.Name));
+                    await CopySaveForBackupAsync(game, snapshot, ct);
                     publishedMTime = FileUtil.GetLatestMTime(snapshot);
                 }
                 catch (Exception ex) when (!IsCancelled(ex, ct))
@@ -144,7 +143,7 @@ public sealed class BackupService
             {
                 try
                 {
-                    var published = await PublishToOneDriveAsync(game, config.CloudRoot, snapshot, timestamp, log, ct);
+                    var published = await PublishToOneDriveAsync(game, config.CloudRoot, snapshot, timestamp, ct);
                     if (publishedMTime == 0)
                         publishedMTime = FileUtil.GetLatestMTime(published);
                     result.Succeeded.Add(Constants.TargetOneDrive);
@@ -220,9 +219,17 @@ public sealed class BackupService
     private static bool IsCancelled(Exception ex, CancellationToken ct) =>
         ex is OperationCanceledException && ct.IsCancellationRequested;
 
+    private static async Task CopySaveForBackupAsync(GameConfig game, string destination, CancellationToken ct)
+    {
+        if (!await FileUtil.CopyDirectoryConsistentAsync(game.Save, destination, ct))
+            throw new IOException(Localization.T("Err.BackupUnstable", game.Name));
+        if (!Directory.EnumerateFiles(destination, "*", SearchOption.AllDirectories).Any())
+            throw new InvalidDataException(Localization.T("Err.BackupEmpty"));
+    }
+
     /// <returns>The folder holding the published backup.</returns>
     private static async Task<string> PublishToOneDriveAsync(GameConfig game, string cloudRoot, string? snapshot,
-        string timestamp, Action<string> log, CancellationToken ct)
+        string timestamp, CancellationToken ct)
     {
         var gameCloudDir = Path.Combine(cloudRoot, game.Name);
         Directory.CreateDirectory(gameCloudDir);
@@ -232,13 +239,14 @@ public sealed class BackupService
 
         // Written under a name that listings ignore and renamed once complete, so a failed or
         // interrupted backup can never be mistaken for the newest save.
-        var incomplete = Path.Combine(gameCloudDir, Constants.IncompleteBackupPrefix + finalName);
+        var incomplete = Path.Combine(gameCloudDir, $"{Constants.IncompleteBackupPrefix}{finalName}_{Guid.NewGuid():N}");
         try
         {
             if (snapshot is not null)
                 await FileUtil.CopyDirectoryAsync(snapshot, incomplete, ct);
-            else if (!await FileUtil.CopyDirectoryConsistentAsync(game.Save, incomplete, ct))
-                log(Localization.T("Log.BackupUnstable", game.Name));
+            else
+                await CopySaveForBackupAsync(game, incomplete, ct);
+            ct.ThrowIfCancellationRequested();
             var published = Path.Combine(gameCloudDir, finalName);
             Directory.Move(incomplete, published);
             return published;
@@ -314,8 +322,8 @@ public sealed class BackupService
         CancellationToken ct = default)
     {
         var backupPath = Path.Combine(config.CloudRoot, game.Name, backupName);
-        await RestoreWithSnapshotAsync(game, config.CloudRoot, log, () => FileUtil.RestoreDirectoryAsync(game.Save,
-            staging => FileUtil.CopyDirectoryAsync(backupPath, staging, ct), ct), ct);
+        await RestoreWithSnapshotAsync(game, config.CloudRoot, log,
+            staging => CopyRestoreSourceAsync(backupPath, staging, ct), ct);
         RememberRestored(game);
         log(Localization.T("Log.RestoreOdDone", game.Name, backupName));
     }
@@ -332,13 +340,13 @@ public sealed class BackupService
         var remoteDir = $"{game.Name}/{backupName}";
         log(Localization.T("Log.RestoreWdStart", remoteDir));
         var count = 0;
-        await RestoreWithSnapshotAsync(game, config.CloudRoot, log, () => FileUtil.RestoreDirectoryAsync(game.Save, async staging =>
+        await RestoreWithSnapshotAsync(game, config.CloudRoot, log, async staging =>
         {
             count = await wc.DownloadDirAsync(remoteDir, staging, ct);
             if (count == 0)
                 throw new InvalidOperationException(Localization.T("Log.RestoreWdEmpty", remoteDir));
             FileUtil.ApplyBackupMTime(backupName, staging);
-        }, ct), ct);
+        }, ct);
         RememberRestored(game);
         log(Localization.T("Log.RestoreWdDone", count));
         log(Localization.T("Log.RestoreWdDoneFull", game.Name, backupName));
@@ -364,22 +372,32 @@ public sealed class BackupService
         CancellationToken ct = default)
     {
         // The current save is snapshotted too, so undoing a restore can itself be undone.
-        await RestoreWithSnapshotAsync(game, "", log, () => FileUtil.RestoreDirectoryAsync(game.Save,
-            staging => FileUtil.CopyDirectoryAsync(snapshotPath, staging, ct), ct), ct);
+        await RestoreWithSnapshotAsync(game, "", log,
+            staging => CopyRestoreSourceAsync(snapshotPath, staging, ct), ct);
         log(Localization.T("Log.SnapshotRestored", game.Name, Path.GetFileName(snapshotPath)));
     }
 
+    private static async Task CopyRestoreSourceAsync(string source, string staging, CancellationToken ct)
+    {
+        var before = FileUtil.Fingerprint(source);
+        await FileUtil.CopyDirectoryAsync(source, staging, ct);
+        if (FileUtil.Fingerprint(source) != before)
+            throw new IOException(Localization.T("Err.BackupChanged"));
+    }
+
     private async Task RestoreWithSnapshotAsync(GameConfig game, string cloudRoot, Action<string> log,
-        Func<Task> restore, CancellationToken ct)
+        Func<string, Task> prepare, CancellationToken ct)
     {
         // A restore replaces the whole folder, so refuse one that is far bigger than a game's save.
         var pathError = SavePathPolicy.Validate(game.Save, game.Name, cloudRoot);
         if (pathError != SavePathError.None)
             throw new InvalidOperationException(SavePathPolicy.Describe(pathError));
-        var snapshot = await CreateRestoreSnapshotAsync(game, ct);
+        ct.ThrowIfCancellationRequested();
+        var before = FileUtil.SaveFingerprint(game.Save);
+        var snapshot = before.Length == 0 ? null : await CreateRestoreSnapshotAsync(game, before, ct);
         try
         {
-            await restore();
+            await FileUtil.RestoreDirectoryAsync(game.Save, prepare, ct, before);
         }
         catch
         {
@@ -394,23 +412,34 @@ public sealed class BackupService
         if (snapshot is null)
             return;
         log(Localization.T("Log.SnapshotSaved", game.Name, snapshot));
-        PruneSnapshots(game);
+        try { PruneSnapshots(game); }
+        catch (Exception ex) { log(Localization.T("Log.CleanupFailed", game.Name, Constants.RestoreSnapshotDir, ex.Message)); }
     }
 
-    private async Task<string?> CreateRestoreSnapshotAsync(GameConfig game, CancellationToken ct)
+    private async Task<string?> CreateRestoreSnapshotAsync(GameConfig game, string expected, CancellationToken ct)
     {
         var dir = SnapshotDirFor(game);
-        if (dir is null || !FileUtil.HasAnyFile(game.Save))
+        if (dir is null)
             return null;
-        var path = Path.Combine(dir, $"{SnapshotPrefix}{DateTime.Now:yyyyMMdd_HHmmss_fff}");
+        var staging = Path.Combine(dir, $".incomplete-{Guid.NewGuid():N}");
         try
         {
-            await FileUtil.CopyDirectoryAsync(game.Save, path, ct);
+            await FileUtil.CopyDirectoryAsync(game.Save, staging, ct);
+            FileUtil.EnsureUnchanged(game.Save, expected);
+            ct.ThrowIfCancellationRequested();
+            var stamp = DateTime.Now;
+            string path;
+            do
+            {
+                path = Path.Combine(dir, $"{SnapshotPrefix}{stamp:yyyyMMdd_HHmmss_fff}");
+                stamp = stamp.AddMilliseconds(1);
+            } while (Directory.Exists(path));
+            Directory.Move(staging, path);
             return path;
         }
         catch (Exception ex)
         {
-            try { FileUtil.DeleteDirectorySafe(path); } catch { /* best effort */ }
+            try { FileUtil.DeleteDirectorySafe(staging); } catch { /* best effort */ }
             // Cancelled by the user: nothing failed, and the caller has to be able to tell.
             if (IsCancelled(ex, ct))
                 throw;

@@ -386,7 +386,11 @@ public sealed class Localization : INotifyPropertyChanged
         ["Log.WebDavUploadItemFail"] = "⚠ WebDAV 上传失败: {0}",
 
         // Backup safety
-        ["Log.BackupUnstable"] = "⚠ {0}: 复制期间存档一直在变化，本次备份可能不是同一时刻的完整快照",
+        ["Err.BackupUnstable"] = "{0} 的存档仍在写入，已停止备份。请等游戏保存完毕后重试。",
+        ["Err.BackupEmpty"] = "存档目录里没有文件，未创建备份。请检查存档路径。",
+        ["Err.RestoreEmpty"] = "所选备份没有文件，已取消恢复。请选择其他版本。",
+        ["Err.SaveChanged"] = "恢复期间本地存档发生了变化，已停止替换。请退出游戏后重试。",
+        ["Err.BackupChanged"] = "复制期间备份内容发生了变化，已取消恢复。请等同步完成后重试。",
         ["Log.CleanupFailed"] = "⚠ {0}: 清理 {1} 旧备份失败 ({2})",
         ["Log.WebDavMoveFallback"] = "⚠ WebDAV 服务器不支持重命名目录（MOVE 返回 HTTP {0}），改为直接上传到最终目录",
         ["Log.MonitorWatchError"] = "⚠ {0}: 文件监控中断 ({1})",
@@ -958,7 +962,11 @@ public sealed class Localization : INotifyPropertyChanged
         ["Log.WebDavUploadItemFail"] = "⚠ WebDAV upload failed: {0}",
 
         // Backup safety
-        ["Log.BackupUnstable"] = "⚠ {0}: the save kept changing while it was copied; this backup may not be a consistent snapshot",
+        ["Err.BackupUnstable"] = "The save for {0} kept changing. Wait for the game to finish saving and try again.",
+        ["Err.BackupEmpty"] = "The save folder has no files. No backup was created. Check the save path.",
+        ["Err.RestoreEmpty"] = "The selected backup contains no files. Restore cancelled. Choose another version.",
+        ["Err.SaveChanged"] = "The local save changed during restore. Replacement stopped. Close the game and try again.",
+        ["Err.BackupChanged"] = "The backup changed while it was being copied. Restore cancelled. Wait for sync to finish and try again.",
         ["Log.CleanupFailed"] = "⚠ {0}: couldn't remove old {1} backups ({2})",
         ["Log.WebDavMoveFallback"] = "⚠ The WebDAV server can't rename folders (MOVE returned HTTP {0}); uploading straight to the final folder instead",
         ["Log.MonitorWatchError"] = "⚠ {0}: file watching was interrupted ({1})",

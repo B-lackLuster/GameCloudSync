@@ -30,6 +30,62 @@ public sealed class RestoreSnapshotTests : IDisposable
 
     private string LocalSave() => File.ReadAllText(Path.Combine(_save, "slot.sav"));
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EmptyRestoreSource_LeavesLocalSaveAndHistoryIntact(bool snapshot)
+    {
+        File.WriteAllText(Path.Combine(_save, "slot.sav"), "only copy");
+        var empty = snapshot
+            ? Path.Combine(_root, "snapshots", "game", "pre-restore_20260101_120000_000")
+            : Path.Combine(_config.CloudRoot, "game", "save_empty");
+        Directory.CreateDirectory(Path.Combine(empty, "nested"));
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => snapshot
+            ? _service.RestoreFromSnapshotAsync(_game, empty, _ => { })
+            : _service.RestoreFromOneDriveAsync(_game, "save_empty", _config, _ => { }));
+
+        Assert.Equal("only copy", LocalSave());
+        Assert.True(Directory.Exists(empty));
+        Assert.Empty(Directory.GetDirectories(_root, ".gcs-*"));
+        Assert.Equal(snapshot ? 1 : 0, _service.ListRestoreSnapshots(_game).Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GameSavesDuringDownload_AbortsEvenWhenInitiallyEmpty(bool existing)
+    {
+        var slot = Path.Combine(_save, "slot.sav");
+        if (existing)
+            File.WriteAllText(slot, "original");
+        var server = new FakeWebDavServer
+        {
+            Respond = async request =>
+            {
+                if (request.Method.Method == "PROPFIND")
+                    return new HttpResponseMessage((System.Net.HttpStatusCode)207)
+                    {
+                        Content = new StringContent("""
+                            <d:multistatus xmlns:d="DAV:"><d:response>
+                              <d:href>/dav/game/save_test/slot.sav</d:href>
+                              <d:propstat><d:prop/><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+                            </d:response></d:multistatus>
+                            """)
+                    };
+                await File.WriteAllTextAsync(slot, "new game progress");
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("old cloud") };
+            }
+        };
+        var service = server.CreateBackupService(Path.Combine(_root, "snapshots"));
+        _config.WebDavUrl = server.Url;
+        await Assert.ThrowsAsync<IOException>(() =>
+            service.RestoreFromWebDavAsync(_game, "save_test", _config, "", _ => { }));
+        Assert.Equal("new game progress", LocalSave());
+        Assert.Empty(service.ListRestoreSnapshots(_game));
+        Assert.Empty(Directory.GetDirectories(_root, ".gcs-*"));
+    }
+
     [Fact]
     public async Task Restore_KeepsOverwrittenLocalSave_AndItCanBeRestoredBack()
     {

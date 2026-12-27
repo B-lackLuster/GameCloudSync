@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using GameCloudSync.Core.Services;
 
 namespace GameCloudSync.Core.Util;
 
@@ -6,7 +7,7 @@ public static partial class FileUtil
 {
     // Stage beside the save directory so the final rename stays on the same volume.
     public static async Task RestoreDirectoryAsync(string destination,
-        Func<string, Task> prepare, CancellationToken ct = default)
+        Func<string, Task> prepare, CancellationToken ct = default, string? expectedSave = null)
     {
         var target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination));
         var parent = Path.GetDirectoryName(target)
@@ -14,19 +15,27 @@ public static partial class FileUtil
         Directory.CreateDirectory(parent);
         var staging = Path.Combine(parent, $".gcs-restore-{Guid.NewGuid():N}");
         var previous = Path.Combine(parent, $".gcs-previous-{Guid.NewGuid():N}");
+        ct.ThrowIfCancellationRequested();
+        expectedSave ??= SaveFingerprint(target);
         try
         {
             await prepare(staging);
+            ct.ThrowIfCancellationRequested();
+            if (!Directory.EnumerateFiles(staging, "*", SearchOption.AllDirectories).Any())
+                throw new InvalidDataException(Localization.T("Err.RestoreEmpty"));
+            EnsureUnchanged(target, expectedSave);
             ct.ThrowIfCancellationRequested();
             if (Directory.Exists(target))
                 Directory.Move(target, previous);
             try
             {
+                // A save written just before the rename belongs back at the original path.
+                EnsureUnchanged(previous, expectedSave);
                 Directory.Move(staging, target);
             }
             catch
             {
-                if (Directory.Exists(previous))
+                if (Directory.Exists(previous) && !Directory.Exists(target))
                     Directory.Move(previous, target);
                 throw;
             }
@@ -37,6 +46,15 @@ public static partial class FileUtil
             try { DeleteDirectorySafe(staging); } catch { }
         }
         try { DeleteDirectorySafe(previous); } catch { }
+    }
+
+    // Treat missing and empty as "no saves", but never suppress an enumeration error.
+    public static string SaveFingerprint(string folder) => Directory.Exists(folder) ? Fingerprint(folder) : "";
+
+    public static void EnsureUnchanged(string folder, string expected)
+    {
+        if (SaveFingerprint(folder) != expected)
+            throw new IOException(Localization.T("Err.SaveChanged"));
     }
 
     public static long GetLatestMTime(string folder)
