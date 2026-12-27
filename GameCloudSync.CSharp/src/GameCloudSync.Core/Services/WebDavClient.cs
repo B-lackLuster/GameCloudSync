@@ -146,6 +146,11 @@ public sealed class WebDavClient : IDisposable
     }
 
     public async Task<List<(string Href, string Name)>> PropFindAsync(string path, string depth = "1", CancellationToken ct = default)
+        => (await ReadEntriesAsync(path, depth, ct)).Select(e => (e.Href, e.Name)).ToList();
+
+    private sealed record RemoteEntry(string Href, string Name, long? Length, EntityTagHeaderValue? Tag);
+
+    private async Task<List<RemoteEntry>> ReadEntriesAsync(string path, string depth, CancellationToken ct)
     {
         var (status, body) = await RequestAsync("PROPFIND", path,
             extraHeaders: new Dictionary<string, string> { ["Depth"] = depth }, ct: ct);
@@ -155,7 +160,7 @@ public sealed class WebDavClient : IDisposable
             throw new HttpRequestException($"WebDAV PROPFIND '{path}' returned HTTP {status}.", null, (HttpStatusCode)status);
         }
 
-        var results = new List<(string Href, string Name)>();
+        var results = new List<RemoteEntry>();
         try
         {
             var doc = XDocument.Parse(Encoding.UTF8.GetString(body));
@@ -164,19 +169,29 @@ public sealed class WebDavClient : IDisposable
             foreach (var resp in doc.Descendants(DavNs + "response"))
             {
                 var hrefEl = resp.Element(DavNs + "href");
-                var prop = resp.Elements(DavNs + "propstat")
-                    .Where(ps => ps.Element(DavNs + "status")?.Value.Contains(" 200 ") == true)
-                    .Select(ps => ps.Element(DavNs + "prop"))
-                    .FirstOrDefault(p => p is not null);
-                if (hrefEl is null || prop is null)
+                var props = resp.Elements(DavNs + "propstat")
+                    .Where(ps => ps.Element(DavNs + "status")?.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                        .ElementAtOrDefault(1) == "200")
+                    .Elements(DavNs + "prop").ToList();
+                if (hrefEl is null || string.IsNullOrWhiteSpace(hrefEl.Value) || props.Count == 0)
                     throw new InvalidDataException("A WebDAV entry is missing its path or readable properties.");
                 var href = hrefEl.Value;
                 var name = Uri.UnescapeDataString(new Uri(new Uri(_baseUrl + "/"), href)
                     .AbsolutePath.TrimEnd('/').Split('/').LastOrDefault() ?? "");
-                if (prop.Element(DavNs + "resourcetype")?.Element(DavNs + "collection") is not null)
+                if (props.Elements(DavNs + "resourcetype").Elements(DavNs + "collection").Any())
                     href = href.TrimEnd('/') + "/";
+                long? length = null;
+                var size = props.Elements(DavNs + "getcontentlength").FirstOrDefault()?.Value.Trim();
+                if (!href.EndsWith('/') && !string.IsNullOrEmpty(size))
+                {
+                    if (!long.TryParse(size, System.Globalization.NumberStyles.None,
+                            System.Globalization.CultureInfo.InvariantCulture, out var parsed))
+                        throw new InvalidDataException(Localization.T("Err.WebDavLength", name));
+                    length = parsed;
+                }
+                EntityTagHeaderValue.TryParse(props.Elements(DavNs + "getetag").FirstOrDefault()?.Value, out var tag);
                 if (!string.IsNullOrEmpty(name))
-                    results.Add((href, name));
+                    results.Add(new RemoteEntry(href, name, length, tag?.Tag == "*" ? null : tag));
             }
         }
         catch (Exception ex)
@@ -205,16 +220,20 @@ public sealed class WebDavClient : IDisposable
 
     // Depth 1 replies include the requested folder itself, which might also start with "save_".
     public async Task<List<(string Href, string Name)>> ListChildrenAsync(string path, CancellationToken ct)
+        => (await ReadChildrenAsync(path, ct)).Select(e => (e.Href, e.Name)).ToList();
+
+    private async Task<List<RemoteEntry>> ReadChildrenAsync(string path, CancellationToken ct)
     {
-        var items = await PropFindAsync(path, ct: ct);
+        var items = await ReadEntriesAsync(path, "1", ct);
         var parent = $"{_urlPath}/{path.Trim('/')}".TrimEnd('/');
-        var children = new List<(string, string)>();
+        var children = new List<RemoteEntry>();
         foreach (var item in items)
         {
             var full = DecodeHrefPath(item.Href);
             if (full == parent) continue;
             if (full != $"{parent}/{item.Name}" || item.Name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
-                item.Name is "." or ".." || item.Name.EndsWith('.') || item.Name.EndsWith(' '))
+                item.Name is "." or ".." || item.Name.EndsWith('.') || item.Name.EndsWith(' ') ||
+                GameNames.IsDeviceName(item.Name))
                 throw new InvalidDataException(Localization.T("Hist.InvalidName", item.Name));
             children.Add(item);
         }
@@ -246,16 +265,46 @@ public sealed class WebDavClient : IDisposable
     public async Task<bool> GetFileAsync(string remotePath, string localPath, CancellationToken ct = default) =>
         await GetCoreAsync(remotePath, localPath, ct) == 200;
 
-    private async Task<int> GetCoreAsync(string remotePath, string localPath, CancellationToken ct)
+    private async Task<int> GetCoreAsync(string remotePath, string localPath, CancellationToken ct, RemoteEntry? entry = null)
     {
-        var (status, body) = await RequestAsync("GET", remotePath, ct: ct);
-        if (status != 200)
-            return status;
-        var dir = Path.GetDirectoryName(localPath);
-        if (!string.IsNullOrEmpty(dir))
-            Directory.CreateDirectory(dir);
-        await File.WriteAllBytesAsync(localPath, body, ct);
+        var dir = Path.GetDirectoryName(Path.GetFullPath(localPath))!;
+        var headers = entry?.Tag is { IsWeak: false } tag
+            ? new Dictionary<string, string> { ["If-Match"] = tag.ToString() } : null;
+        var (status, _) = await RequestAsync("GET", remotePath, extraHeaders: headers, ct: ct, download: WriteAsync);
+        if (status == 412 && headers != null)
+            throw new InvalidDataException(Localization.T("Err.BackupChanged"));
         return status;
+
+        async Task WriteAsync(HttpResponseMessage response, CancellationToken token)
+        {
+            if (response.Headers.ETag is { } actual && entry?.Tag is { } expected && actual.Tag != expected.Tag)
+                throw new InvalidDataException(Localization.T("Err.BackupChanged"));
+            Directory.CreateDirectory(dir);
+            var temp = Path.Combine(dir, $".gcs-part-{Guid.NewGuid():N}");
+            var created = false;
+            try
+            {
+                await using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                                 65536, FileOptions.Asynchronous | FileOptions.SequentialScan))
+                {
+                    created = true;
+                    await response.Content.CopyToAsync(output, token);
+                    await output.FlushAsync(token);
+                    if (response.Content.Headers.ContentLength is long declared && output.Length != declared)
+                        throw new IOException(Localization.T("Err.WebDavLength", remotePath));
+                    if (entry?.Length is long listed && output.Length != listed)
+                        throw new InvalidDataException(Localization.T("Err.WebDavLength", remotePath));
+                }
+                token.ThrowIfCancellationRequested();
+                File.Move(temp, localPath, overwrite: true);
+                created = false;
+            }
+            finally
+            {
+                if (created)
+                    try { File.Delete(temp); } catch (IOException) { }
+            }
+        }
     }
 
     public async Task<bool> DeletePathAsync(string path, CancellationToken ct = default)
@@ -344,7 +393,7 @@ public sealed class WebDavClient : IDisposable
     /// <summary>Downloads a remote directory recursively; returns the number of files downloaded.</summary>
     public async Task<int> DownloadDirAsync(string remoteDir, string localDir, CancellationToken ct = default)
     {
-        var allFiles = new List<(string Remote, string Local)>();
+        var allFiles = new List<(string Remote, string Local, RemoteEntry Entry)>();
         await CollectFilesAsync(remoteDir, localDir, allFiles, ct);
         if (allFiles.Count == 0)
         {
@@ -352,19 +401,12 @@ public sealed class WebDavClient : IDisposable
             return 0;
         }
 
-        foreach (var (_, local) in allFiles)
-        {
-            var dir = Path.GetDirectoryName(local);
-            if (!string.IsNullOrEmpty(dir))
-                Directory.CreateDirectory(dir);
-        }
-
         var downloaded = 0;
         await Parallel.ForEachAsync(allFiles,
             new ParallelOptions { MaxDegreeOfParallelism = Constants.WebDavWorkers, CancellationToken = ct },
             async (task, token) =>
             {
-                var status = await GetCoreAsync(task.Remote, task.Local, token);
+                var status = await GetCoreAsync(task.Remote, task.Local, token, task.Entry);
                 if (status != 200)
                     throw new WebDavException(status,
                         Localization.T("Err.WebDavDownload", task.Remote, DescribeStatus(status)));
@@ -373,25 +415,26 @@ public sealed class WebDavClient : IDisposable
         return downloaded;
     }
 
-    private async Task CollectFilesAsync(string remoteDir, string localDir, List<(string, string)> result, CancellationToken ct)
+    private async Task CollectFilesAsync(string remoteDir, string localDir, List<(string, string, RemoteEntry)> result, CancellationToken ct)
     {
         Directory.CreateDirectory(localDir);
-        var items = await ListChildrenAsync(remoteDir, ct);
+        var items = await ReadChildrenAsync(remoteDir, ct);
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (href, name) in items)
+        foreach (var item in items)
         {
+            var name = item.Name;
             ct.ThrowIfCancellationRequested();
             if (!names.Add(name) || string.IsNullOrWhiteSpace(name) || name is "." or ".." ||
                 name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
                 throw new InvalidDataException(Localization.T("Hist.InvalidName", name));
             var localChild = Path.Combine(localDir, name);
-            if (href.EndsWith('/'))
+            if (item.Href.EndsWith('/'))
             {
                 await CollectFilesAsync($"{remoteDir.TrimEnd('/')}/{name}", localChild, result, ct);
             }
             else
             {
-                result.Add(($"{remoteDir}/{name}", localChild));
+                result.Add(($"{remoteDir}/{name}", localChild, item));
             }
         }
     }
@@ -404,7 +447,8 @@ public sealed class WebDavClient : IDisposable
         CancellationToken ct = default,
         bool collection = false,
         int? attempts = null,
-        TimeSpan? timeout = null)
+        TimeSpan? timeout = null,
+        Func<HttpResponseMessage, CancellationToken, Task>? download = null)
     {
         // Collections get a trailing slash so servers don't answer with a redirect (which drops credentials).
         var encoded = EncodePath(path) + (collection ? "/" : "");
@@ -431,9 +475,13 @@ public sealed class WebDavClient : IDisposable
                 }
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 deadline.CancelAfter(limit);
-                using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, deadline.Token);
-                var body = await response.Content.ReadAsByteArrayAsync(deadline.Token);
+                using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
                 var status = (int)response.StatusCode;
+                byte[] body = [];
+                if (download != null && status == 200)
+                    await download(response, deadline.Token);
+                else if (method == "PROPFIND" && status == 207)
+                    body = await response.Content.ReadAsByteArrayAsync(deadline.Token);
                 // The server answered, so it is reachable.
                 Volatile.Write(ref _unreachableUntilTicks, 0);
                 if (attempt >= maxAttempts || !IsRetryableStatus(status))

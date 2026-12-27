@@ -511,6 +511,7 @@ public sealed class Localization : INotifyPropertyChanged
         ["Err.WebDavMkcol"] = "无法在云端创建文件夹 {0}：{1}",
         ["Err.WebDavUpload"] = "上传 {0} 失败：{1}",
         ["Err.WebDavDownload"] = "下载 {0} 失败：{1}",
+        ["Err.WebDavLength"] = "文件 {0} 的下载大小与服务器记录不一致。请检查网络和云端备份后重试。",
         ["Err.SaveDirMissing"] = "存档目录不存在：{0}",
         ["Err.OneDriveRootMissing"] = "OneDrive 目录不存在：{0}（被移动、改名或未挂载？请在设置中重新选择）",
 
@@ -1116,6 +1117,7 @@ public sealed class Localization : INotifyPropertyChanged
         ["Err.WebDavMkcol"] = "Couldn't create the remote folder {0}: {1}",
         ["Err.WebDavUpload"] = "Uploading {0} failed: {1}",
         ["Err.WebDavDownload"] = "Downloading {0} failed: {1}",
+        ["Err.WebDavLength"] = "The size of {0} differs from the server's record. Check the connection and cloud backup, then retry.",
         ["Err.SaveDirMissing"] = "The save folder doesn't exist: {0}",
         ["Err.OneDriveRootMissing"] = "The OneDrive folder doesn't exist: {0} (moved, renamed or not mounted? Pick it again in Settings)",
 

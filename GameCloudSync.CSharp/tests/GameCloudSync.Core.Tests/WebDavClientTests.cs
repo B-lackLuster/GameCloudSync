@@ -45,6 +45,77 @@ public sealed class WebDavClientTests : IDisposable
     }
 
     [Fact]
+    public async Task Restore_RejectsShortBodyEvenWithStatus200AndKeepsCurrentProgress()
+    {
+        var local = Path.Combine(_root, "save");
+        Directory.CreateDirectory(local);
+        var slot = Path.Combine(local, "slot");
+        File.WriteAllText(slot, "my progress");
+        var service = new BackupService((url, password) => new WebDavClient(url, "", password,
+            messageHandler: new Handler(req => req.Method.Method == "PROPFIND"
+                ? Listing(Entry(req.RequestUri!.AbsolutePath + "/slot")
+                    .Replace("<d:prop>", "<d:prop><d:getcontentlength>12</d:getcontentlength>"))
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("partial") }),
+            retryDelay: TimeSpan.Zero), Path.Combine(_root, "snapshots"));
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => service.RestoreFromWebDavAsync(
+            new GameConfig { Name = "game", Save = local }, "save_test",
+            new AppConfig { WebDavUrl = "https://example.test/dav" }, "", _ => { }));
+        Assert.Equal("my progress", File.ReadAllText(slot));
+        Assert.Empty(Directory.GetDirectories(_root, ".gcs-*"));
+    }
+
+    [Fact]
+    public async Task Download_WhenETagChangesAfterListing_DiscardsResponse()
+    {
+        string? condition = null;
+        using var client = new WebDavClient("https://example.test/dav", "", "", messageHandler: new Handler(req =>
+        {
+            if (req.Method.Method == "PROPFIND")
+                return Listing(Entry("/dav/game/slot").Replace("<d:prop>", "<d:prop><d:getetag>&quot;a&quot;</d:getetag>"));
+            condition = req.Headers.IfMatch.ToString();
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("changed") };
+            response.Headers.ETag = new("\"b\"");
+            return response;
+        }));
+        await Assert.ThrowsAsync<InvalidDataException>(() => client.DownloadDirAsync("game", _root));
+        Assert.Equal("\"a\"", condition);
+        Assert.Empty(Directory.GetFiles(_root));
+    }
+
+    [Fact]
+    public async Task Download_UsesByteCountAndKeepsZeroLengthFilesAndWeakTags()
+    {
+        using var client = new WebDavClient("https://example.test/dav", "", "", messageHandler: new Handler(req =>
+        {
+            if (req.Method.Method == "PROPFIND")
+                return Listing(Entry("/dav/game/slot").Replace("<d:prop>", "<d:prop><d:getcontentlength>3</d:getcontentlength><d:getetag>W/&quot;abc&quot;</d:getetag>") +
+                    Entry("/dav/game/empty").Replace("<d:prop>", "<d:prop><d:getcontentlength>0</d:getcontentlength>"));
+            Assert.Empty(req.Headers.IfMatch);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent(req.RequestUri!.AbsolutePath.EndsWith("slot") ? "云" : "") };
+        }));
+        Assert.Equal(2, await client.DownloadDirAsync("game", _root));
+        Assert.Equal("云", File.ReadAllText(Path.Combine(_root, "slot")));
+        Assert.Empty(File.ReadAllBytes(Path.Combine(_root, "empty")));
+    }
+
+    [Theory]
+    [InlineData("CON.dat")]
+    [InlineData("Nul%20.dat")]
+    [InlineData("lpt%C2%B2.bin")]
+    public async Task Download_DeviceNameIsRejectedBeforeGet(string name)
+    {
+        using var client = new WebDavClient("https://example.test/dav", "", "", messageHandler: new Handler(req =>
+        {
+            Assert.Equal("PROPFIND", req.Method.Method);
+            return Listing(Entry("/dav/game/" + name));
+        }));
+        await Assert.ThrowsAsync<InvalidDataException>(() => client.DownloadDirAsync("game", _root));
+        Assert.Empty(Directory.GetFiles(_root));
+    }
+
+    [Fact]
     public async Task Restore_PartialDownloadFailure_PreservesExistingSave()
     {
         Directory.CreateDirectory(_root);

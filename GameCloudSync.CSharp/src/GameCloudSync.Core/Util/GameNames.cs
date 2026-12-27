@@ -38,7 +38,7 @@ public static class GameNames
         // Windows drops trailing dots and spaces, so "Game." would silently share "Game"'s folder.
         if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name != name.Trim() || name.EndsWith('.'))
             return GameNameError.InvalidChars;
-        if (ReservedDeviceNames.Contains(name.Split('.')[0])
+        if (IsDeviceName(name)
             || string.Equals(name, Constants.CloudConfigBackupDir, StringComparison.OrdinalIgnoreCase))
             return GameNameError.Reserved;
         // Folders ignore case on Windows, so "Elden Ring" and "elden ring" would share one backup folder.
@@ -46,6 +46,9 @@ public static class GameNames
             return GameNameError.Duplicate;
         return GameNameError.None;
     }
+
+    internal static bool IsDeviceName(string name) =>
+        ReservedDeviceNames.Contains(name.Split('.')[0].TrimEnd(' ').Replace('¹', '1').Replace('²', '2').Replace('³', '3'));
 
     public static string Describe(GameNameError error, string name) => error switch
     {

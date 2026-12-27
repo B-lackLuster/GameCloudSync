@@ -331,6 +331,70 @@ public sealed class WebDavRetryTests : IDisposable
     }
 
     [Fact]
+    public async Task GetFile_RetriesAShortTransferWithoutPublishingPartialBytes()
+    {
+        var slot = Path.Combine(_root, "slot");
+        File.WriteAllText(slot, "old");
+        var handler = new ScriptedHandler((attempt, _, _) =>
+        {
+            Assert.Equal("old", File.ReadAllText(slot));
+            var content = new ByteArrayContent(Encoding.UTF8.GetBytes(attempt == 1 ? "par" : "complete"));
+            content.Headers.ContentLength = 8;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        });
+        using var client = Client(handler);
+        Assert.True(await client.GetFileAsync("game/slot", slot));
+        Assert.Equal(2, handler.Calls);
+        Assert.Equal("complete", File.ReadAllText(slot));
+        Assert.Single(Directory.GetFiles(_root));
+    }
+
+    [Fact]
+    public async Task GetFile_CancelMidStream_RemovesPartAndKeepsPreviousFile()
+    {
+        var slot = Path.Combine(_root, "slot");
+        File.WriteAllText(slot, "old");
+        using var cts = new CancellationTokenSource();
+        var handler = new ScriptedHandler((_, _, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StreamContent(new CancelOnRead(cts))
+        }));
+        using var client = Client(handler);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.GetFileAsync("game/slot", slot, cts.Token));
+        Assert.Equal("old", File.ReadAllText(slot));
+        Assert.Single(Directory.GetFiles(_root));
+        Assert.Equal(1, handler.Calls);
+    }
+
+    private sealed class CancelOnRead(CancellationTokenSource cts) : MemoryStream(new byte[4096])
+    {
+        public override async Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken)
+        {
+            await destination.WriteAsync(new byte[512], cancellationToken);
+            cts.Cancel();
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+    }
+
+    [Fact]
+    public async Task GetFile_PersistentTransferFailurePreservesTheDestination()
+    {
+        var slot = Path.Combine(_root, "slot");
+        File.WriteAllText(slot, "old");
+        var handler = new ScriptedHandler((_, _, _) =>
+        {
+            var content = new ByteArrayContent([1, 2, 3]);
+            content.Headers.ContentLength = 8;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        });
+        using var client = Client(handler);
+        await Assert.ThrowsAnyAsync<IOException>(() => client.GetFileAsync("game/slot", slot));
+        Assert.Equal(3, handler.Calls);
+        Assert.Equal("old", File.ReadAllText(slot));
+        Assert.Single(Directory.GetFiles(_root));
+    }
+
+    [Fact]
     public async Task Download_FileRefused_ThrowsWithTheStatus()
     {
         var handler = new ScriptedHandler((_, request, _) => Task.FromResult(request.Method.Method == "PROPFIND"
