@@ -445,7 +445,8 @@ public sealed class MainViewModel : ObservableObject
     {
         // The monitor works on its own copy of the config, so games are matched by name.
         var item = Games.FirstOrDefault(g => string.Equals(g.Name, attempt.Game.Name, StringComparison.OrdinalIgnoreCase));
-        item?.SetLastFailure(attempt.Result.HasFailures ? attempt.Result.FailureSummary : null);
+        item?.SetLastFailure(attempt.Result.HasFailures ? attempt.Result.FailureSummary : null,
+            attempt.RetryIn, canRetry: !attempt.Result.NeedsDecision);
         if (attempt.Result.HasFailures && attempt.IsNewFailure)
             RaiseFailureNotice(attempt.Game.Name, attempt.Result.FailureSummary);
     }
@@ -453,6 +454,14 @@ public sealed class MainViewModel : ObservableObject
     private void RaiseFailureNotice(string gameName, string reason) =>
         FailureNotice?.Invoke(Localization.T("Notify.BackupFailedTitle"),
             Localization.T("Notify.BackupFailedBody", gameName, reason));
+
+    public void RetryBackup(GameItemViewModel item)
+    {
+        if (!CanAct || !item.CanRetry || !_monitoring.RetryNow(item.Game))
+            return;
+        item.SetLastFailure(item.LastFailure);
+        AppendLog(Localization.T("Log.RetryNow", item.Name));
+    }
 
     public async Task<List<BackupSource>> CollectRestoreSourcesAsync(GameItemViewModel item)
     {
@@ -517,11 +526,7 @@ public sealed class MainViewModel : ObservableObject
         var ct = BeginBusy(Localization.T("Busy.Restoring", item.Name));
         try
         {
-            await WithMonitoringPausedAsync(async () =>
-            {
-                await Task.Run(() => restore(ct), ct);
-                _monitoring.DiscardPending(item.Game);
-            });
+            await _monitoring.DuringRestoreAsync(item.Game, () => Task.Run(() => restore(ct), ct), ct);
             item.SetLastFailure(null);
             return true;
         }
@@ -547,43 +552,39 @@ public sealed class MainViewModel : ObservableObject
         var ct = BeginBusy(Localization.T("Main.Busy"));
         try
         {
-            await WithMonitoringPausedAsync(async () =>
+            for (var i = 0; i < plan.Count; i++)
             {
-                for (var i = 0; i < plan.Count; i++)
+                var (item, check) = plan[i];
+                if (ct.IsCancellationRequested)
                 {
-                    var (item, check) = plan[i];
-                    if (ct.IsCancellationRequested)
-                    {
-                        cancelled = true;
-                        return;
-                    }
-                    SetBusyProgress(Localization.T("Busy.RestoringN", item.Name, i + 1, plan.Count), ct);
-                    try
-                    {
-                        if (!check.CanRestoreInBatch || !Games.Contains(item))
-                            throw new IOException(Localization.T("Sync.Recheck"));
-                        await Task.Run(async () =>
-                        {
-                            await _backupService.VerifyPlanAsync(item.Game, _config, _webDavPassword, check, ct);
-                            await RestoreCoreAsync(item.Game, check.Source!, ct);
-                        }, ct);
-                        _monitoring.DiscardPending(item.Game);
-                        item.SetLastFailure(null);
-                        restored++;
-                    }
-                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                    {
-                        cancelled = true;
-                        AppendLog(Localization.T("Log.RestoreCancelled", item.Name));
-                        return;
-                    }
-                    catch (Exception ex)
-                    {
-                        failed.Add($"{item.Name}: {ex.Message}");
-                        AppendLog(Localization.T("Msg.RestoreFailed", $"{item.Name}: {ex.Message}"));
-                    }
+                    cancelled = true;
+                    break;
                 }
-            });
+                SetBusyProgress(Localization.T("Busy.RestoringN", item.Name, i + 1, plan.Count), ct);
+                try
+                {
+                    if (!check.CanRestoreInBatch || !Games.Contains(item))
+                        throw new IOException(Localization.T("Sync.Recheck"));
+                    await _monitoring.DuringRestoreAsync(item.Game, () => Task.Run(async () =>
+                    {
+                        await _backupService.VerifyPlanAsync(item.Game, _config, _webDavPassword, check, ct);
+                        await RestoreCoreAsync(item.Game, check.Source!, ct);
+                    }, ct), ct);
+                    item.SetLastFailure(null);
+                    restored++;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    cancelled = true;
+                    AppendLog(Localization.T("Log.RestoreCancelled", item.Name));
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    failed.Add($"{item.Name}: {ex.Message}");
+                    AppendLog(Localization.T("Msg.RestoreFailed", $"{item.Name}: {ex.Message}"));
+                }
+            }
         }
         finally
         {
@@ -593,26 +594,6 @@ public sealed class MainViewModel : ObservableObject
         return (restored, failed, cancelled);
     }
 
-    /// <summary>
-    /// Restores replace the save folder, so no watcher may stay attached to the old one;
-    /// watchers are recreated on the new folder afterwards (pending changes carry over).
-    /// </summary>
-    private async Task WithMonitoringPausedAsync(Func<Task> restore)
-    {
-        // Also when it has nothing to watch: a game added meanwhile would start it on the folder being replaced.
-        var wasActive = _monitoring.IsActive;
-        if (wasActive)
-            _monitoring.Stop();
-        try
-        {
-            await restore();
-        }
-        finally
-        {
-            if (wasActive)
-                _monitoring.Start();
-        }
-    }
 
     public Task<List<BackupEntry>> GetOneDriveHistoryAsync(GameItemViewModel item, CancellationToken ct) =>
         Task.Run(async () =>
@@ -929,19 +910,21 @@ public sealed class MainViewModel : ObservableObject
             return;
         }
         if (action is not (SyncStatusKind.CloudNew or SyncStatusKind.LocalNew)) return;
-        await _backupService.VerifyPlanAsync(game, _config, _webDavPassword, plan);
-        if (!_config.Games.Contains(game) || game.Paused) return;
         if (action == SyncStatusKind.CloudNew && plan.Source != null)
         {
             AppendLog(Localization.T(wasConflict ? "Log.ConflictUseCloud" : "Log.AutoSyncDownload", game.Name));
-            await WithMonitoringPausedAsync(async () =>
+            await _monitoring.DuringRestoreAsync(game, async () =>
             {
+                await _backupService.VerifyPlanAsync(game, _config, _webDavPassword, plan);
+                if (!_config.Games.Contains(game) || game.Paused)
+                    throw new IOException(Localization.T("Sync.Recheck"));
                 await RestoreCoreAsync(game, plan.Source, CancellationToken.None);
-                _monitoring.DiscardPending(game);
             });
             RunOnUi(() => Games.FirstOrDefault(g => ReferenceEquals(g.Game, game))?.SetLastFailure(null));
             return;
         }
+        await _backupService.VerifyPlanAsync(game, _config, _webDavPassword, plan);
+        if (!_config.Games.Contains(game) || game.Paused) return;
         AppendLog(Localization.T(wasConflict ? "Log.ConflictKeepLocal" : "Log.AutoSyncUpload", game.Name));
         var result = await _backupService.RunBackupAsync(game, _config, _webDavPassword, AppendLog,
             preservePrevious: wasConflict);

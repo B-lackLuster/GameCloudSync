@@ -134,6 +134,21 @@ public sealed class DesktopWorkflowTests : IDisposable
     }
 
     [Fact]
+    public void RetryDisplay_TracksSchedulePauseAndSuccess()
+    {
+        _item.SetLastFailure("offline", TimeSpan.FromMinutes(2), canRetry: true);
+        Assert.True(_item.CanRetry);
+        Assert.Contains(":", _item.RetryText);
+        _item.Game.Paused = true;
+        Assert.False(_item.CanRetry);
+        _item.Game.Paused = false;
+        _item.SetLastFailure(null);
+        Assert.False(_item.CanRetry);
+        Assert.Empty(_item.RetryText);
+        Assert.False(_item.HasFailure);
+    }
+
+    [Fact]
     public async Task HistoryDownload_PreservesEarlierExportAndSource()
     {
         var entries = await _vm.GetOneDriveHistoryAsync(_item, default);

@@ -69,6 +69,28 @@
                     </WrapPanel>
                     <TextBlock Text="{Binding SavePath}" FontSize="12" Margin="0,7,0,0" Foreground="{StaticResource TextSecBrush}" TextTrimming="CharacterEllipsis" ToolTip="{Binding SavePath}" />
                     <TextBlock Text="{Binding DetailText}" FontSize="11" Margin="0,4,0,0" Foreground="{Binding DetailBrush}" TextTrimming="CharacterEllipsis" ToolTip="{Binding DetailText}" Visibility="{Binding HasDetail, Converter={x:Static vm:Converters.BoolToVisibility}}" />
+                    <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+                        <StackPanel.Style>
+                            <Style TargetType="StackPanel">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                                <Style.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding CanRetry}" Value="True"/>
+                                            <Condition Binding="{Binding DataContext.IsMonitoring, RelativeSource={RelativeSource AncestorType=Window}}" Value="True"/>
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                    </MultiDataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </StackPanel.Style>
+                        <Button Content="{Binding [Card.RetryNow], Source={x:Static loc:Localization.Instance}}"
+                                Style="{StaticResource QuietButton}" Foreground="{StaticResource PrimaryBrush}"
+                                Padding="0,3" FontSize="12" Click="OnRetryBackup"
+                                IsEnabled="{Binding DataContext.CanAct, RelativeSource={RelativeSource AncestorType=Window}}" />
+                        <TextBlock Text="{Binding RetryText}" VerticalAlignment="Center" Margin="12,0,0,0"
+                                   Foreground="{StaticResource TextSecBrush}" FontSize="11"/>
+                    </StackPanel>
                 </StackPanel>
                 <Border Grid.Column="2" Style="{StaticResource StatusBadge}" Background="{Binding StatusBgBrush}" VerticalAlignment="Center" ToolTip="{Binding StatusTooltip}">
                     <TextBlock Text="{Binding StatusText}" FontSize="12" Foreground="{Binding StatusBrush}" />

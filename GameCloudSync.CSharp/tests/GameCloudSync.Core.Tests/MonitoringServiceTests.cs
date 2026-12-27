@@ -51,6 +51,102 @@ public sealed class MonitoringServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Restore_DoesNotLoseChangesToOtherGamesAndReattachesAfterReplacement()
+    {
+        var config = Config(Constants.MethodOneDrive);
+        var game = config.Games.Single();
+        var other = new GameConfig { Name = "other", Save = Path.Combine(_root, "other") };
+        config.Games.Add(other);
+        using var monitor = Monitor(new BackupService(), config);
+        Assert.True(monitor.Start());
+        await monitor.DuringRestoreAsync(game, async () =>
+        {
+            Assert.Equal(1, monitor.MonitoredCount);
+            await File.WriteAllTextAsync(Path.Combine(other.Save, "slot"), "other progress");
+            await WaitUntilAsync(() => Directory.GetFiles(_cloud, "slot", SearchOption.AllDirectories).Length == 1);
+            Directory.Move(game.Save, Path.Combine(_root, "previous"));
+            Directory.CreateDirectory(game.Save);
+            await File.WriteAllTextAsync(Path.Combine(game.Save, "slot"), "restored");
+        });
+        Assert.Equal(2, monitor.MonitoredCount);
+        Assert.Equal(0, OneDriveBackupCount());
+        await File.WriteAllTextAsync(Path.Combine(game.Save, "slot"), "after");
+        await WaitUntilAsync(() => OneDriveBackupCount() == 1);
+        var dir = Assert.Single(Directory.GetDirectories(Path.Combine(_cloud, "game"), "save_*"));
+        Assert.Equal("after", File.ReadAllText(Path.Combine(dir, "slot")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Restore_WaitsForTheSameGamesUploadAndCanBeCancelled(bool cancel)
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var server = new FakeWebDavServer
+        {
+            Respond = async request =>
+            {
+                if (request.Method.Method == "PUT")
+                {
+                    started.TrySetResult();
+                    await release.Task;
+                }
+                return null;
+            }
+        };
+        var config = Config("webdav", server.Url);
+        using var monitor = Monitor(server.CreateBackupService(), config);
+        Assert.True(monitor.Start());
+        await File.WriteAllTextAsync(Path.Combine(_save, "slot"), "mine");
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        using var cancellation = new CancellationTokenSource();
+        var restored = false;
+        var restore = monitor.DuringRestoreAsync(config.Games[0], () =>
+        {
+            restored = true;
+            return Task.CompletedTask;
+        }, cancellation.Token);
+        Assert.False(restore.IsCompleted);
+        Assert.False(restored);
+        if (cancel)
+        {
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => restore);
+        }
+        release.SetResult();
+        if (!cancel) await restore.WaitAsync(TimeSpan.FromSeconds(5));
+        await WaitUntilAsync(() => !monitor.HasPendingWork);
+        Assert.Equal(!cancel, restored);
+        Assert.True(monitor.IsMonitoring);
+    }
+
+    [Fact]
+    public async Task Restore_FailureStillBacksUpProgressMadeWhileWaiting()
+    {
+        var config = Config("onedrive");
+        using var monitor = Monitor(new BackupService(), config);
+        Assert.True(monitor.Start());
+        await Assert.ThrowsAsync<IOException>(() => monitor.DuringRestoreAsync(config.Games[0], async () =>
+        {
+            await File.WriteAllTextAsync(Path.Combine(_save, "slot"), "new progress");
+            throw new IOException("offline");
+        }));
+        await WaitUntilAsync(() => OneDriveBackupCount() == 1);
+        Assert.True(monitor.IsMonitoring);
+    }
+
+    [Fact]
+    public async Task Restore_WhenUserStoppedMonitoring_DoesNotRestartIt()
+    {
+        var config = Config("onedrive");
+        using var monitor = Monitor(new BackupService(), config);
+        await monitor.DuringRestoreAsync(config.Games[0], () => Task.CompletedTask);
+        Assert.False(monitor.IsActive);
+        Assert.False(monitor.IsMonitoring);
+    }
+
+    [Fact]
     public async Task ChangeWhileBackupIsRunning_IsBackedUpAfterwards()
     {
         var firstUpload = new TaskCompletionSource();

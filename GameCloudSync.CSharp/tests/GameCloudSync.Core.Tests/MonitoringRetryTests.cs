@@ -123,9 +123,29 @@ public sealed class MonitoringRetryTests : IDisposable
         await WaitUntilAsync(() => !_attempts.IsEmpty);
         var attempt = _attempts.First();
         Assert.True(attempt.Result.NeedsDecision);
+        Assert.False(_monitor!.RetryNow(config.Games[0]));
         Assert.Null(attempt.RetryIn);
         Assert.Equal("other PC", File.ReadAllText(remote));
         Assert.Equal(1, OneDriveBackupCount());
+    }
+
+    [Fact]
+    public async Task RetryNow_UsesTheWorkerBeforeTheScheduledTime_AndChecksAgain()
+    {
+        var flaky = new FlakyServer(failing: true);
+        var config = Config(["webdav"], flaky.Server.Url);
+        var monitor = StartMonitor(flaky.Server.CreateBackupService(), config, TimeSpan.FromHours(1));
+        Assert.False(monitor.RetryNow(config.Games[0]));
+        await SaveGameAsync();
+        await WaitUntilAsync(() => !_attempts.IsEmpty && !monitor.HasPendingWork);
+        Assert.Equal(TimeSpan.FromHours(1), _attempts.First().RetryIn);
+        flaky.Failing = false;
+        flaky.Server.Requests.Clear();
+        Assert.True(monitor.RetryNow(config.Games[0]));
+        await WaitUntilAsync(() => _attempts.Count == 2 && !monitor.HasPendingWork);
+        Assert.False(_attempts.Last().Result.HasFailures);
+        Assert.Equal("PROPFIND", flaky.Server.Requests.First().Method);
+        Assert.False(monitor.RetryNow(config.Games[0]));
     }
 
     [Fact]

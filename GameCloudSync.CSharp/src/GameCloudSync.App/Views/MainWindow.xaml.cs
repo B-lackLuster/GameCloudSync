@@ -356,6 +356,12 @@ public partial class MainWindow : Window
         _ = _vm.RefreshGamesAsync();
     }
 
+    private void OnRetryBackup(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: GameItemViewModel item })
+            _vm.RetryBackup(item);
+    }
+
     private void OnRefresh(object sender, RoutedEventArgs e)
     {
         _ = _vm.RefreshGamesAsync(checkWebDav: true);

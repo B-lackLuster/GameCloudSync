@@ -9,6 +9,8 @@ public sealed class GameItemViewModel : ObservableObject
 {
     private SyncStatus _status = new("…", SyncStatusKind.Unknown);
     private string? _lastFailure;
+    private DateTime? _retryAt;
+    private bool _canRetry;
 
     public GameItemViewModel(GameConfig game)
     {
@@ -54,12 +56,19 @@ public sealed class GameItemViewModel : ObservableObject
     /// <summary>The game needs the user's attention: it can't be backed up, or its last backup failed.</summary>
     public bool HasProblem => HasFailure || Status.Kind is SyncStatusKind.Error or SyncStatusKind.Conflict;
 
-    public void SetLastFailure(string? message)
+    public bool CanRetry => _canRetry && !Game.Paused;
+    public string RetryText => _retryAt is { } at
+        ? Localization.T("Card.NextRetry", at.ToString("HH:mm:ss"))
+        : "";
+
+    public void SetLastFailure(string? message, TimeSpan? retryIn = null, bool canRetry = false)
     {
         var normalized = string.IsNullOrEmpty(message) ? null : message;
-        if (_lastFailure == normalized)
-            return;
+        _retryAt = retryIn is { } delay ? DateTime.Now.Add(delay) : null;
+        _canRetry = canRetry && normalized != null;
         _lastFailure = normalized;
+        OnPropertyChanged(nameof(CanRetry));
+        OnPropertyChanged(nameof(RetryText));
         OnPropertyChanged(nameof(LastFailure));
         OnPropertyChanged(nameof(HasFailure));
         OnPropertyChanged(nameof(HasProblem));
@@ -105,6 +114,7 @@ public sealed class GameItemViewModel : ObservableObject
         OnPropertyChanged(nameof(SavePath));
         OnPropertyChanged(nameof(MethodsDisplay));
         OnPropertyChanged(nameof(IsPaused));
+        OnPropertyChanged(nameof(CanRetry));
         OnPropertyChanged(nameof(IsOneDrive));
         OnPropertyChanged(nameof(IsWebDav));
     }
@@ -112,6 +122,7 @@ public sealed class GameItemViewModel : ObservableObject
     /// <summary>"5 min ago" goes stale as time passes; call this now and then to bring it up to date.</summary>
     public void RefreshDetail()
     {
+        OnPropertyChanged(nameof(RetryText));
         OnPropertyChanged(nameof(DetailText));
         OnPropertyChanged(nameof(HasDetail));
         OnPropertyChanged(nameof(DetailBrush));

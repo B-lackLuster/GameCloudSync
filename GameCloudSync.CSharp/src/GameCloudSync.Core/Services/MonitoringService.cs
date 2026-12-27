@@ -41,12 +41,15 @@ public sealed class MonitoringService : IDisposable
     // Set by Start even when there was nothing to watch, cleared by Stop.
     private bool _active;
     // A backup taken off the queue is running.
-    private bool _backupRunning;
+    private GameWatcher? _running;
+    private TaskCompletionSource? _runningDone;
+    private readonly HashSet<string> _restoring = new(StringComparer.OrdinalIgnoreCase);
 
     private sealed class RetryState
     {
         public int Failures;
         public Timer? Timer;
+        public bool NeedsDecision;
     }
 
     public MonitoringService(
@@ -120,7 +123,31 @@ public sealed class MonitoringService : IDisposable
         get
         {
             lock (_lock)
-                return _backupRunning || _queued.Count > 0 || _watchers.Any(w => w.HasPendingChange);
+                return _running != null || _queued.Count > 0 || _watchers.Any(w => w.HasPendingChange);
+        }
+    }
+
+    /// <summary>Wake the guarded worker without forcing an upload or bypassing a conflict.</summary>
+    public bool RetryNow(GameConfig game)
+    {
+        lock (_lock)
+        {
+            var key = SaveKey(game);
+            var watcher = _watchers.FirstOrDefault(w => SaveKey(w.Game) == key &&
+                string.Equals(w.Game.Name, game.Name, StringComparison.OrdinalIgnoreCase));
+            if (watcher == null || _running == watcher || _queued.Contains(watcher) || _restoring.Contains(key))
+                return false;
+            if (_failing.TryGetValue(key, out var state))
+            {
+                if (state.NeedsDecision) return false;
+                state.Timer?.Dispose();
+                state.Timer = null;
+                state.Failures = 0;
+            }
+            else if (!_backupService.HasPendingBackup(game, _getConfig()))
+                return false;
+            Enqueue(watcher);
+            return true;
         }
     }
 
@@ -140,6 +167,7 @@ public sealed class MonitoringService : IDisposable
 
             foreach (var game in games)
             {
+                if (_restoring.Contains(SaveKey(game))) continue;
                 // Watching (and later backing up or restoring) a folder far bigger than a save would be harmful.
                 var pathError = SavePathPolicy.Validate(game.Save, game.Name,
                     game.HasMethod(Constants.MethodOneDrive) ? config.CloudRoot : "");
@@ -234,16 +262,91 @@ public sealed class MonitoringService : IDisposable
         Start();
     }
 
-    // The save has just been replaced deliberately. A queued retry belongs to the old save only.
-    public void DiscardPending(GameConfig game)
+    /// <summary>Wait for this game's in-flight upload and detach only its watcher until the folder is replaced.</summary>
+    public async Task DuringRestoreAsync(GameConfig game, Func<Task> restore, CancellationToken ct = default)
     {
         var key = SaveKey(game);
+        GameWatcher? detached;
+        Task outstanding;
+        var replay = false;
         lock (_lock)
         {
-            ForgetFailure(key);
-            _pendingSaves.Remove(key);
+            if (!_restoring.Add(key))
+                throw new InvalidOperationException(Localization.T("Main.Busy"));
+            detached = _watchers.FirstOrDefault(w => SaveKey(w.Game) == key);
+            if (detached != null)
+            {
+                detached.Superseded = true;
+                _watchers.Remove(detached);
+            }
+            outstanding = _running != null && SaveKey(_running.Game) == key
+                ? _runningDone!.Task : Task.CompletedTask;
+            replay = _pendingSaves.Remove(key) || _failing.ContainsKey(key);
             foreach (var watcher in _queued.Where(w => SaveKey(w.Game) == key))
+            {
                 watcher.Superseded = true;
+                replay = true;
+            }
+        }
+        var committed = false;
+        string? before = null;
+        try
+        {
+            before = await Task.Run(() => FileUtil.SaveFingerprint(game.Save), ct);
+            detached?.Dispose();
+            replay |= detached?.PendingAtDispose == true;
+            await outstanding.WaitAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            await Task.Run(() => FileUtil.EnsureUnchanged(game.Save, before), ct);
+            await restore();
+            committed = true;
+        }
+        finally
+        {
+            if (!committed)
+            {
+                detached?.Dispose();
+                try { replay |= before != FileUtil.SaveFingerprint(game.Save); }
+                catch (Exception) { replay = true; }
+            }
+            lock (_lock)
+            {
+                _restoring.Remove(key);
+                if (committed)
+                {
+                    ForgetFailure(key);
+                    _pendingSaves.Remove(key);
+                }
+                else if (replay)
+                    _pendingSaves.Add(key);
+                if (_active && !_cts.IsCancellationRequested)
+                {
+                    try
+                    {
+                        var config = _getConfig();
+                        var current = config.Games.FirstOrDefault(g => SaveKey(g) == key && !g.Paused &&
+                            g.BackupMethods.Count > 0);
+                        if (current != null && Directory.Exists(current.Save) &&
+                            SavePathPolicy.Validate(current.Save, current.Name,
+                                current.HasMethod(Constants.MethodOneDrive) ? config.CloudRoot : "") == SavePathError.None)
+                        {
+                            var live = new GameWatcher(current, _quietPeriod, _maxDelay, Enqueue, _log);
+                            if (live.Start())
+                            {
+                                _watchers.Add(live);
+                                if (_pendingSaves.Remove(key) || _backupService.HasPendingBackup(current, config))
+                                    live.MarkChanged();
+                            }
+                            else live.Dispose();
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _log(Localization.T("Log.MonitorGameFail", game.Name, ex.Message));
+                    }
+                }
+            }
+            RaiseStateChanged();
         }
     }
 
@@ -252,7 +355,7 @@ public sealed class MonitoringService : IDisposable
         lock (_lock)
         {
             // One waiting run per game is enough: it backs up whatever the folder holds when it starts.
-            if (!_queued.Add(watcher))
+            if (watcher.Superseded || !_queued.Add(watcher))
                 return;
         }
         if (!_channel.Writer.TryWrite(watcher))
@@ -282,7 +385,8 @@ public sealed class MonitoringService : IDisposable
                             _pendingSaves.Add(SaveKey(watcher.Game));
                         continue;
                     }
-                    _backupRunning = true;
+                    _running = watcher;
+                    _runningDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 }
                 try
                 {
@@ -300,7 +404,11 @@ public sealed class MonitoringService : IDisposable
                 finally
                 {
                     lock (_lock)
-                        _backupRunning = false;
+                    {
+                        _running = null;
+                        _runningDone!.TrySetResult();
+                        _runningDone = null;
+                    }
                 }
             }
         }
@@ -371,6 +479,7 @@ public sealed class MonitoringService : IDisposable
             var isNew = !_failing.TryGetValue(key, out var state);
             state ??= _failing[key] = new RetryState();
             state.Failures++;
+            state.NeedsDecision = result.NeedsDecision;
             state.Timer?.Dispose();
             state.Timer = null;
             TimeSpan? retryIn = !result.NeedsDecision && state.Failures <= _retryDelays.Count
