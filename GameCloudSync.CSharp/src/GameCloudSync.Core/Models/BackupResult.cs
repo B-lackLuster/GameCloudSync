@@ -1,3 +1,5 @@
+using GameCloudSync.Core.Services;
+
 namespace GameCloudSync.Core.Models;
 
 /// <param name="Target">"OneDrive" or "WebDAV"; several joined by commas when one problem stopped all of them.</param>
@@ -8,6 +10,7 @@ public sealed class BackupResult
 {
     public List<string> Succeeded { get; } = new();
     public List<BackupFailure> Failures { get; } = new();
+    internal Dictionary<string, PendingBackupStore.Published> PublishedVersions { get; } = new();
 
     public bool HasFailures => Failures.Count > 0;
     public bool NeedsDecision { get; internal set; }

@@ -32,7 +32,7 @@ public sealed class MonitoringService : IDisposable
     // Kept across Stop/Start, keyed by save folder (which survives a rename) and target, so a restart
     // neither re-uploads unchanged saves nor forgets pending changes, and a target that already holds
     // a save isn't sent it again just because another target failed.
-    private readonly Dictionary<(string Save, string Target), string> _backedUp = new();
+    private readonly Dictionary<(string Location, string Target), string> _backedUp = new();
     private readonly HashSet<string> _pendingSaves = new(StringComparer.OrdinalIgnoreCase);
     // Games whose latest backup failed, by save folder. Cleared by the next fully successful backup.
     private readonly Dictionary<string, RetryState> _failing = new(StringComparer.OrdinalIgnoreCase);
@@ -177,7 +177,10 @@ public sealed class MonitoringService : IDisposable
                 }
                 _watchers.Add(watcher);
                 // A change seen before the restart still needs its backup.
-                if (_pendingSaves.Contains(SaveKey(game)))
+                var resume = _backupService.HasPendingBackup(game, config);
+                if (resume)
+                    _log(Localization.T("Log.RetryResumed", game.Name));
+                if (resume || _pendingSaves.Contains(SaveKey(game)))
                     watcher.MarkChanged();
             }
             _pendingSaves.RemoveWhere(key => _watchers.Any(w => SaveKey(w.Game) == key));
@@ -231,6 +234,19 @@ public sealed class MonitoringService : IDisposable
         Start();
     }
 
+    // The save has just been replaced deliberately. A queued retry belongs to the old save only.
+    public void DiscardPending(GameConfig game)
+    {
+        var key = SaveKey(game);
+        lock (_lock)
+        {
+            ForgetFailure(key);
+            _pendingSaves.Remove(key);
+            foreach (var watcher in _queued.Where(w => SaveKey(w.Game) == key))
+                watcher.Superseded = true;
+        }
+    }
+
     private void Enqueue(GameWatcher watcher)
     {
         lock (_lock)
@@ -255,6 +271,7 @@ public sealed class MonitoringService : IDisposable
                 lock (_lock)
                 {
                     _queued.Remove(watcher);
+                    if (watcher.Superseded) continue;
                     if (watcher.IsDisposed)
                     {
                         // Monitoring restarted while this run waited: hand it to the new watcher.
@@ -295,18 +312,35 @@ public sealed class MonitoringService : IDisposable
 
     private async Task<bool> BackupIfChangedAsync(GameConfig game)
     {
-        if (!FileUtil.HasAnyFile(game.Save))
-            return false;
-        var config = _getConfig();
         var key = SaveKey(game);
+        try
+        {
+            return await TryBackupIfChangedAsync(game, key);
+        }
+        catch (Exception ex) when (!_cts.IsCancellationRequested)
+        {
+            // A temporarily inaccessible save or config needs the same retry as a failed transfer.
+            var failure = new BackupResult();
+            failure.Failures.Add(new BackupFailure("", ex.Message));
+            _log(Localization.T("Log.BackupFailed", game.Name, game.Save, ex.Message));
+            RaiseBackupAttempted(RecordOutcome(game, key, failure));
+            return true;
+        }
+    }
+
+    private async Task<bool> TryBackupIfChangedAsync(GameConfig game, string key)
+    {
+        var config = _getConfig();
         var fingerprint = FileUtil.Fingerprint(game.Save);
+        if (fingerprint.Length == 0) return false;
+        var location = PendingBackupStore.Location(game, config);
         List<string> pending;
         lock (_lock)
         {
             // A target that already holds exactly this content has nothing new to receive
             // (e.g. a save rewritten with identical files).
             pending = BackupService.TargetsFor(game, config)
-                .Where(target => !_backedUp.TryGetValue((key, target), out var last) || last != fingerprint)
+                .Where(target => !_backedUp.TryGetValue((location, target), out var last) || last != fingerprint)
                 .ToList();
         }
         if (pending.Count == 0)
@@ -318,7 +352,7 @@ public sealed class MonitoringService : IDisposable
         lock (_lock)
         {
             foreach (var target in result.Succeeded)
-                _backedUp[(key, target)] = fingerprint;
+                _backedUp[(location, target)] = fingerprint;
         }
         RaiseBackupAttempted(RecordOutcome(game, key, result));
         return true;
@@ -458,6 +492,7 @@ public sealed class MonitoringService : IDisposable
         }
 
         public GameConfig Game { get; }
+        public bool Superseded { get; set; }
 
         /// <summary>True when a change was still waiting for its quiet period at disposal.</summary>
         public bool PendingAtDispose { get; private set; }

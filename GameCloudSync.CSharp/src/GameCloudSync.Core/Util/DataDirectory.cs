@@ -14,7 +14,8 @@ public static class DataDirectory
         Constants.ConfigFileName + ".bak",
         Constants.CredFileName,
         Constants.SaltFileName,
-        Constants.SyncStateFileName
+        Constants.SyncStateFileName,
+        Constants.RetryStateFileName
     ];
 
     /// <param name="fallbackDir">Used when <paramref name="exeDir"/> can't be written, normally %APPDATA%\GameCloudSync.</param>

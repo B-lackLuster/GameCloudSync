@@ -517,7 +517,11 @@ public sealed class MainViewModel : ObservableObject
         var ct = BeginBusy(Localization.T("Busy.Restoring", item.Name));
         try
         {
-            await WithMonitoringPausedAsync(() => Task.Run(() => restore(ct), ct));
+            await WithMonitoringPausedAsync(async () =>
+            {
+                await Task.Run(() => restore(ct), ct);
+                _monitoring.DiscardPending(item.Game);
+            });
             item.SetLastFailure(null);
             return true;
         }
@@ -563,6 +567,7 @@ public sealed class MainViewModel : ObservableObject
                             await _backupService.VerifyPlanAsync(item.Game, _config, _webDavPassword, check, ct);
                             await RestoreCoreAsync(item.Game, check.Source!, ct);
                         }, ct);
+                        _monitoring.DiscardPending(item.Game);
                         item.SetLastFailure(null);
                         restored++;
                     }
@@ -877,7 +882,8 @@ public sealed class MainViewModel : ObservableObject
         foreach (var game in _config.Games.ToList())
         {
             // Without a target that is set up there is nothing to compare with (and "backing up" would do nothing).
-            if (game.Paused || BackupService.TargetsFor(game, _config).Count == 0 || !Directory.Exists(game.Save))
+            if (game.Paused || BackupService.TargetsFor(game, _config).Count == 0 || !Directory.Exists(game.Save) ||
+                _backupService.HasPendingBackup(game, _config))
                 continue;
             try
             {
@@ -928,7 +934,11 @@ public sealed class MainViewModel : ObservableObject
         if (action == SyncStatusKind.CloudNew && plan.Source != null)
         {
             AppendLog(Localization.T(wasConflict ? "Log.ConflictUseCloud" : "Log.AutoSyncDownload", game.Name));
-            await WithMonitoringPausedAsync(() => RestoreCoreAsync(game, plan.Source, CancellationToken.None));
+            await WithMonitoringPausedAsync(async () =>
+            {
+                await RestoreCoreAsync(game, plan.Source, CancellationToken.None);
+                _monitoring.DiscardPending(game);
+            });
             RunOnUi(() => Games.FirstOrDefault(g => ReferenceEquals(g.Game, game))?.SetLastFailure(null));
             return;
         }

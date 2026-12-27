@@ -98,11 +98,21 @@ public sealed partial class BackupService
     public async Task<BackupResult> RunGuardedBackupAsync(GameConfig game, AppConfig config, string password,
         Action<string> log, IReadOnlyCollection<string>? onlyTargets = null, CancellationToken ct = default)
     {
+        var result = await CheckAndUploadAsync(game, config, password, log, onlyTargets, ct);
+        _baselines?.Pending.Record(game, config, result, log);
+        return result;
+    }
+
+    private async Task<BackupResult> CheckAndUploadAsync(GameConfig game, AppConfig config, string password,
+        Action<string> log, IReadOnlyCollection<string>? onlyTargets, CancellationToken ct)
+    {
         var allowed = new List<string>();
         var blocked = new BackupResult();
         var knownTimes = new List<long>();
-        foreach (var target in TargetsFor(game, config).Where(t => onlyTargets == null || onlyTargets.Contains(t)))
+        var previous = _baselines?.Pending.Get(game, config);
+        foreach (var target in TargetsFor(game, config))
         {
+            if (previous == null && onlyTargets != null && !onlyTargets.Contains(target)) continue;
             ct.ThrowIfCancellationRequested();
             string? issue = null;
             try
@@ -113,6 +123,31 @@ public sealed partial class BackupService
                     BackupMethods = [target == Constants.TargetOneDrive ? Constants.MethodOneDrive : Constants.MethodWebDav]
                 };
                 var plan = await PlanSyncAsync(endpoint, config, password, ct: ct);
+                if (previous != null && previous.Completed.TryGetValue(target, out var ours))
+                {
+                    // Only our exact previously published version may be treated as a partial success.
+                    var version = plan.Source == null ? null : Path.GetFileName(plan.Source.Path);
+                    if (version == ours.Name && plan.CloudTime == ours.MTime)
+                    {
+                        if (PendingBackupStore.Digest(plan.LocalFingerprint) != ours.Fingerprint)
+                        {
+                            if (plan.LocalTime < ours.MTime - Constants.SyncThresholdSeconds)
+                            {
+                                blocked.NeedsDecision = true;
+                                blocked.Failures.Add(new BackupFailure(target, Localization.T("Sync.Blocked")));
+                            }
+                            else
+                                allowed.Add(target);
+                        }
+                        continue;
+                    }
+                    if (plan.Source != null)
+                    {
+                        blocked.NeedsDecision = true;
+                        blocked.Failures.Add(new BackupFailure(target, Localization.T("Sync.Recheck")));
+                        continue;
+                    }
+                }
                 if (plan.CloudTime > 0) knownTimes.Add(plan.CloudTime);
                 if (plan.Status.Kind is SyncStatusKind.CloudNew or SyncStatusKind.Conflict or SyncStatusKind.Error)
                 {

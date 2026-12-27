@@ -43,7 +43,14 @@ public sealed partial class BackupService
     }
 
     /// <summary>Notes that the local save and the cloud hold the same save, whose newest file is from <paramref name="mtime"/>.</summary>
-    public void RememberSynced(GameConfig game, long mtime) => _baselines?.Set(game.Name, mtime);
+    public void RememberSynced(GameConfig game, long mtime)
+    {
+        _baselines?.Set(game.Name, mtime);
+        _baselines?.Pending.Clear(game.Name);
+    }
+
+    public bool HasPendingBackup(GameConfig game, AppConfig config) =>
+        _baselines?.Pending.Get(game, config) != null;
 
     // ---------------- Backup ----------------
 
@@ -126,6 +133,7 @@ public sealed partial class BackupService
         string? snapshot = null;
         // The newest file time in what was published, which this PC and the cloud now have in common.
         long publishedMTime = 0;
+        string? digest = null;
         try
         {
             if (toWebDav)
@@ -135,6 +143,7 @@ public sealed partial class BackupService
                 {
                     await CopySaveForBackupAsync(game, snapshot, ct);
                     publishedMTime = FileUtil.GetLatestMTime(snapshot);
+                    digest = PendingBackupStore.Digest(FileUtil.Fingerprint(snapshot));
                 }
                 catch (Exception ex) when (!IsCancelled(ex, ct))
                 {
@@ -155,6 +164,8 @@ public sealed partial class BackupService
                     var published = await PublishToOneDriveAsync(game, config.CloudRoot, snapshot, timestamp, ct);
                     if (publishedMTime == 0)
                         publishedMTime = FileUtil.GetLatestMTime(published);
+                    result.PublishedVersions[Constants.TargetOneDrive] = new(Path.GetFileName(published),
+                        publishedMTime, digest ?? PendingBackupStore.Digest(FileUtil.Fingerprint(published)));
                     result.Succeeded.Add(Constants.TargetOneDrive);
                 }
                 catch (Exception ex) when (!IsCancelled(ex, ct))
@@ -183,8 +194,9 @@ public sealed partial class BackupService
                     {
                         // Building the client can fail too (a malformed address), so it belongs inside the try.
                         wc = _webDavFactory(config.WebDavUrl, webDavPassword);
-                        await PublishToWebDavAsync(wc, game.Name, config.WebDavUrl, snapshot!, timestamp, log, ct);
+                        var published = await PublishToWebDavAsync(wc, game.Name, config.WebDavUrl, snapshot!, timestamp, log, ct);
                         result.Succeeded.Add(Constants.TargetWebDav);
+                        result.PublishedVersions[Constants.TargetWebDav] = new(published, publishedMTime, digest!);
                     }
                     catch (Exception ex) when (!IsCancelled(ex, ct))
                     {
@@ -268,15 +280,14 @@ public sealed partial class BackupService
         }
     }
 
-    private static async Task PublishToWebDavAsync(WebDavClient wc, string gameName, string serverUrl, string source,
+    private static async Task<string> PublishToWebDavAsync(WebDavClient wc, string gameName, string serverUrl, string source,
         string timestamp, Action<string> log, CancellationToken ct)
     {
         var mtime = FileUtil.GetLatestMTime(source);
         var backupName = $"save_{timestamp}_mtime{mtime}";
         if (MoveUnsupported.ContainsKey(serverUrl))
         {
-            await UploadInPlaceAsync(wc, source, gameName, timestamp, mtime, ct);
-            return;
+            return await UploadInPlaceAsync(wc, source, gameName, timestamp, mtime, ct);
         }
 
         var incompleteDir = $"{gameName}/{Constants.IncompleteBackupPrefix}{backupName}_{Guid.NewGuid():N}";
@@ -291,15 +302,14 @@ public sealed partial class BackupService
                 if (status is 201 or 204)
                 {
                     moved = true;
-                    return;
+                    return name;
                 }
                 if (status == 412) continue; // Another upload already owns that name.
                 if (status is not (405 or 501))
                     throw new WebDavException(status, WebDavClient.DescribeStatus(status));
                 MoveUnsupported[serverUrl] = true;
                 log(Localization.T("Log.WebDavMoveFallback", status));
-                await UploadInPlaceAsync(wc, source, gameName, timestamp, mtime, ct);
-                return;
+                return await UploadInPlaceAsync(wc, source, gameName, timestamp, mtime, ct);
             }
             throw new WebDavException(412, WebDavClient.DescribeStatus(412));
         }
@@ -312,7 +322,7 @@ public sealed partial class BackupService
         }
     }
 
-    private static async Task UploadInPlaceAsync(WebDavClient wc, string source, string gameName, string timestamp,
+    private static async Task<string> UploadInPlaceAsync(WebDavClient wc, string source, string gameName, string timestamp,
         long mtime, CancellationToken ct)
     {
         var name = $"save_{timestamp}_p{DateTime.Now:fffffff}_{Guid.NewGuid():N}_mtime{mtime}";
@@ -321,6 +331,7 @@ public sealed partial class BackupService
         {
             await wc.UploadDirAsync(source, finalDir, ct);
             await wc.MarkCompleteAsync($"{gameName}/{BackupName.CompletionFile(name)}", ct);
+            return name;
         }
         catch
         {
@@ -402,6 +413,7 @@ public sealed partial class BackupService
         // The current save is snapshotted too, so undoing a restore can itself be undone.
         await RestoreWithSnapshotAsync(game, "", log,
             staging => CopyRestoreSourceAsync(snapshotPath, staging, ct), ct);
+        _baselines?.Pending.Clear(game.Name);
         log(Localization.T("Log.SnapshotRestored", game.Name, Path.GetFileName(snapshotPath)));
     }
 

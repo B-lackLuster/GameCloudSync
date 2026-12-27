@@ -9,6 +9,8 @@ dist/
 # 用户配置文件（含 WebDAV 账号等敏感信息）与本机同步记录
 config.json
 sync-state.json
+pending-backups.json
+pending-backups.json.tmp
 
 # 加密后的 WebDAV 凭据 / Fernet 盐文件（与机器绑定，不应入库或同步）
 .gcs_webdav.cred

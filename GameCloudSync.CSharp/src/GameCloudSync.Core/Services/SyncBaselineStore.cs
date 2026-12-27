@@ -25,7 +25,10 @@ public sealed class SyncBaselineStore
     public SyncBaselineStore(string dataDir)
     {
         _path = Path.Combine(dataDir, Constants.SyncStateFileName);
+        Pending = new PendingBackupStore(dataDir);
     }
+
+    internal PendingBackupStore Pending { get; }
 
     public string FilePath => _path;
 
@@ -53,6 +56,7 @@ public sealed class SyncBaselineStore
     /// <summary>Forgets a game, e.g. when it is deleted or now saves to another folder.</summary>
     public void Remove(string gameName)
     {
+        Pending.Clear(gameName);
         lock (_lock)
         {
             if (Entries().Remove(gameName))
@@ -63,6 +67,7 @@ public sealed class SyncBaselineStore
     /// <summary>Keeps the baseline of a renamed game; its backups are stored under the new name from now on.</summary>
     public void Rename(string oldName, string newName)
     {
+        Pending.Clear(oldName);
         lock (_lock)
         {
             var entries = Entries();

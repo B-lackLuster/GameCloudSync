@@ -5,6 +5,7 @@ public static class Constants
     public const string ConfigFileName = "config.json";
     // What this PC last had in common with the cloud, per game; never part of config.json (see SyncBaselineStore).
     public const string SyncStateFileName = "sync-state.json";
+    public const string RetryStateFileName = "pending-backups.json";
     public const string WakeupFileName = "wakeup.tmp";
     // Used for %APPDATA%\GameCloudSync when the exe's folder is read-only, and for the suggested OneDrive folder.
     public const string AppFolderName = "GameCloudSync";
