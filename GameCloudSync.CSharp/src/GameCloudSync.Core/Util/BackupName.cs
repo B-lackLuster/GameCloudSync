@@ -4,6 +4,11 @@ namespace GameCloudSync.Core.Util;
 
 public static class BackupName
 {
+    // Also accept older save_* folders, but never interpret a server-provided name as a path.
+    public static bool IsFolderName(string name) =>
+        name.StartsWith("save_", StringComparison.Ordinal) && name.Length > 5 &&
+        name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && !name.EndsWith('.') && !name.EndsWith(' ');
+
     /// <summary>Parses a backup folder name into (timestamp text, encoded mtime or 0).</summary>
     public static (string Timestamp, long MTime) Parse(string name)
     {

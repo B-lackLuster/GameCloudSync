@@ -329,12 +329,6 @@ public sealed class MainViewModel : ObservableObject
         RunOnUi(() => _ = RefreshGamesAsync(checkWebDav: true, probe));
     }
 
-    private WebDavClient CreateWebDavClient()
-    {
-        return new WebDavClient(_config.WebDavUrl, _config.WebDavUsername, _webDavPassword,
-            log: AppendLog,
-            debug: _config.DebugWebDavLog ? AppendLog : null);
-    }
 
     // ---------------- List & status ----------------
 
@@ -606,63 +600,40 @@ public sealed class MainViewModel : ObservableObject
         }
     }
 
-    public Task<List<BackupEntry>> GetOneDriveHistoryAsync(GameItemViewModel item)
-    {
-        var names = _backupService.ListOneDriveBackupsAsync(item.Game, _config).Result;
-        var result = new List<BackupEntry>();
-        foreach (var name in names)
+    public Task<List<BackupEntry>> GetOneDriveHistoryAsync(GameItemViewModel item, CancellationToken ct) =>
+        Task.Run(async () =>
         {
-            var (ts, _) = BackupName.Parse(name);
-            var dateText = BackupName.ToDateTime(ts)?.ToString("yyyy-MM-dd HH:mm:ss") ?? Localization.T("Common.UnknownTime");
-            var dir = Path.Combine(_config.CloudRoot, item.Game.Name, name);
-            result.Add(new BackupEntry(name, "", dateText, FileUtil.GetFolderSize(dir)));
-        }
-        return Task.FromResult(result);
+            if (!Directory.Exists(_config.CloudRoot))
+                throw new IOException(Localization.T("Err.OneDriveRootMissing", _config.CloudRoot));
+            var names = await _backupService.ListOneDriveBackupsAsync(item.Game, _config, ct);
+            var result = new List<BackupEntry>();
+            foreach (var name in names)
+            {
+                ct.ThrowIfCancellationRequested();
+                var (ts, _) = BackupName.Parse(name);
+                var dateText = BackupName.ToDateTime(ts)?.ToString("yyyy-MM-dd HH:mm:ss") ?? Localization.T("Common.UnknownTime");
+                var dir = Path.Combine(_config.CloudRoot, item.Game.Name, name);
+                result.Add(new BackupEntry(name, "", dateText, FileUtil.GetFolderSize(dir)));
+            }
+            return result;
+        }, ct);
+
+    public Task<List<BackupEntry>> GetWebDavHistoryAsync(GameItemViewModel item, CancellationToken ct) =>
+        _backupService.ListWebDavBackupsOrThrowAsync(item.Game, _config, _webDavPassword, ct);
+
+    public async Task DeleteBackupAsync(GameItemViewModel item, string name, bool webDav, CancellationToken ct)
+    {
+        await Task.Run(() => _backupService.DeleteBackupAsync(item.Game, name, _config, _webDavPassword, webDav, ct), ct);
+        AppendLog(Localization.T("Msg.DeleteBackupLog", item.Name, name));
     }
 
-    public async Task<List<BackupEntry>> GetWebDavHistoryAsync(GameItemViewModel item)
+    public async Task<string> DownloadBackupAsync(GameItemViewModel item, string name, bool webDav,
+        string destination, CancellationToken ct)
     {
-        return await _backupService.ListWebDavBackupsAsync(item.Game, _config, _webDavPassword);
-    }
-
-    public Task DeleteOneDriveBackupAsync(GameItemViewModel item, string backupName)
-    {
-        var dir = Path.Combine(_config.CloudRoot, item.Game.Name, backupName);
-        FileUtil.DeleteDirectorySafe(dir);
-        AppendLog(Localization.T("Msg.DeleteBackupLog", item.Name, backupName));
-        return Task.CompletedTask;
-    }
-
-    public async Task DeleteWebDavBackupAsync(GameItemViewModel item, string backupName)
-    {
-        using var wc = CreateWebDavClient();
-        await wc.DeletePathAsync($"{item.Game.Name}/{backupName}");
-        AppendLog(Localization.T("Msg.DeleteBackupLog", item.Name, backupName));
-    }
-
-    public Task DeleteAllOneDriveBackupsAsync(GameItemViewModel item)
-    {
-        var dir = Path.Combine(_config.CloudRoot, item.Game.Name);
-        FileUtil.DeleteDirectorySafe(dir);
-        AppendLog(Localization.T("Msg.DeleteAllBackupsLog", item.Name));
-        return Task.CompletedTask;
-    }
-
-    public Task DownloadOneDriveBackupAsync(GameItemViewModel item, string backupName, string destDir)
-    {
-        var src = Path.Combine(_config.CloudRoot, item.Game.Name, backupName);
-        var dest = Path.Combine(destDir, backupName);
-        FileUtil.DeleteDirectorySafe(dest);
-        return FileUtil.CopyDirectoryAsync(src, dest);
-    }
-
-    public async Task DownloadWebDavBackupAsync(GameItemViewModel item, string backupName, string destDir)
-    {
-        using var wc = CreateWebDavClient();
-        var dest = Path.Combine(destDir, backupName);
-        FileUtil.DeleteDirectorySafe(dest);
-        var count = await wc.DownloadDirAsync($"{item.Game.Name}/{backupName}", dest);
-        AppendLog(Localization.T("Msg.DownloadWebDavLog", item.Name, backupName, count));
+        var path = await Task.Run(() => _backupService.ExportBackupAsync(item.Game, name, _config,
+            _webDavPassword, webDav, destination, ct), ct);
+        AppendLog(Localization.T("Hist.DownloadLog", item.Name, path));
+        return path;
     }
 
     // ---------------- Config updates ----------------

@@ -4,7 +4,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="clr-namespace:GameCloudSync.App.ViewModels"
         xmlns:loc="clr-namespace:GameCloudSync.Core.Services;assembly=GameCloudSync.Core"
-        Title="{Binding HeaderText}" Width="760" Height="520"
+        Title="{Binding HeaderText}" Width="816" Height="556" MinWidth="720" MinHeight="420"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
     <Window.Resources>
         <DataTemplate x:Key="BackupItemTemplate">
@@ -31,16 +31,24 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <TextBlock Grid.Row="0" Text="{Binding HeaderText}" FontSize="16" FontWeight="Bold"
-                   Foreground="{StaticResource TextBrush}" Margin="0,0,0,12" />
+        <DockPanel Margin="6,4,6,16">
+            <Button x:Name="RefreshButton" DockPanel.Dock="Right" Click="OnRefresh"
+                    Style="{StaticResource SecondaryButton}" Content="{Binding [Btn.Refresh], Source={x:Static loc:Localization.Instance}}" />
+            <StackPanel Margin="0,0,12,0">
+                <TextBlock Text="{Binding HeaderText}" FontSize="19" FontWeight="SemiBold"
+                           TextTrimming="CharacterEllipsis" Foreground="{StaticResource TextBrush}" />
+                <TextBlock Text="{Binding [Hist.ExportHint], Source={x:Static loc:Localization.Instance}}"
+                           Foreground="{StaticResource TextSecBrush}" Margin="0,5,0,0" FontSize="12" />
+            </StackPanel>
+        </DockPanel>
 
-        <TabControl Grid.Row="1">
-            <TabItem Header="OneDrive">
+        <TabControl Grid.Row="1" x:Name="Sources">
+            <TabItem Header="{Binding OneDriveHeader}">
                 <Grid Margin="8">
                     <ListBox x:Name="OneDriveList" Style="{StaticResource HistoryListBox}"
                              ItemTemplate="{StaticResource BackupItemTemplate}"
                              SelectionMode="Extended" />
-                    <TextBlock Text="{Binding [Hist.EmptyOd], Source={x:Static loc:Localization.Instance}}"
+                    <TextBlock x:Name="OneDriveHint" TextWrapping="Wrap" TextAlignment="Center" Margin="24"
                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                Foreground="{StaticResource MutedBrush}" FontSize="13">
                         <TextBlock.Style>
@@ -56,12 +64,12 @@
                     </TextBlock>
                 </Grid>
             </TabItem>
-            <TabItem Header="WebDAV">
+            <TabItem Header="{Binding WebDavHeader}">
                 <Grid Margin="8">
                     <ListBox x:Name="WebDavList" Style="{StaticResource HistoryListBox}"
                              ItemTemplate="{StaticResource BackupItemTemplate}"
                              SelectionMode="Extended" />
-                    <TextBlock Text="{Binding [Hist.EmptyWd], Source={x:Static loc:Localization.Instance}}"
+                    <TextBlock x:Name="WebDavHint" TextWrapping="Wrap" TextAlignment="Center" Margin="24"
                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                Foreground="{StaticResource MutedBrush}" FontSize="13">
                         <TextBlock.Style>
@@ -79,7 +87,7 @@
             </TabItem>
         </TabControl>
 
-        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+        <StackPanel x:Name="Actions" Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
             <Button Content="{Binding [Btn.RestoreSelected], Source={x:Static loc:Localization.Instance}}" Style="{StaticResource PrimaryButton}" Click="OnRestore"
                     Margin="0,0,8,0" />
             <Button Content="{Binding [Btn.DeleteSelected], Source={x:Static loc:Localization.Instance}}" Style="{StaticResource DangerButton}" Click="OnDelete"

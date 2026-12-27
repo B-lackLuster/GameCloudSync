@@ -12,10 +12,14 @@ using Localization = GameCloudSync.Core.Services.Localization;
 
 namespace GameCloudSync.App.Views;
 
-public partial class HistoryWindow : Window
+public partial class HistoryWindow : Window, INotifyPropertyChanged
 {
     private readonly MainViewModel _vm;
     private readonly GameItemViewModel _game;
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly (string Name, string Save, string Root, string Url, string User) _openedFor;
+    private (string, string, string, string, string) CurrentLocation =>
+        (_game.Name, _game.Game.Save, _vm.Config.CloudRoot, _vm.Config.WebDavUrl, _vm.Config.WebDavUsername);
     private List<HistoryItem> _oneDrive = new();
     private List<HistoryItem> _webDav = new();
 
@@ -24,8 +28,18 @@ public partial class HistoryWindow : Window
         InitializeComponent();
         _vm = vm;
         _game = game;
-        DataContext = this;
+        _openedFor = CurrentLocation;
         HeaderText = Localization.T("Hist.Title", game.Name);
+        DataContext = this;
+        if (!game.IsOneDrive && game.IsWebDav)
+            Sources.SelectedIndex = 1;
+        Sources.SelectionChanged += (_, e) =>
+        {
+            if (e.OriginalSource != Sources) return;
+            OneDriveList.UnselectAll();
+            WebDavList.UnselectAll();
+        };
+        Closed += (_, _) => _lifetime.Cancel();
         // Restore and delete work on one source; a selection left behind on the hidden tab used to win silently.
         OneDriveList.SelectionChanged += (_, e) =>
         {
@@ -43,27 +57,69 @@ public partial class HistoryWindow : Window
     public string HeaderText { get; }
     public int OneDriveCount => _oneDrive.Count;
     public int WebDavCount => _webDav.Count;
+    public string OneDriveHeader => $"OneDrive  ·  {OneDriveCount}";
+    public string WebDavHeader => $"WebDAV  ·  {WebDavCount}";
+
+    private bool LocationIsCurrent()
+    {
+        if (CurrentLocation == _openedFor && _vm.Games.Contains(_game))
+            return true;
+        MessageBox.Show(this, Localization.T("Hist.Changed"), Localization.T("Common.Warning"),
+            MessageBoxButton.OK, MessageBoxImage.Warning);
+        return false;
+    }
+
+    private async void OnRefresh(object sender, RoutedEventArgs e) => await LoadAsync();
 
     private async Task LoadAsync()
     {
-        if (_game.IsOneDrive && !string.IsNullOrEmpty(_vm.Config.CloudRoot))
+        if (_lifetime.IsCancellationRequested || !LocationIsCurrent()) return;
+        RefreshButton.IsEnabled = false;
+        try { await Task.WhenAll(LoadSourceAsync(false), LoadSourceAsync(true)); }
+        finally { RefreshButton.IsEnabled = true; }
+    }
+
+    private async Task LoadSourceAsync(bool webDav)
+    {
+        var hint = webDav ? WebDavHint : OneDriveHint;
+        var list = webDav ? WebDavList : OneDriveList;
+        var enabled = webDav ? _game.IsWebDav && _vm.Config.WebDavUrl.Length > 0 :
+            _game.IsOneDrive && _vm.Config.CloudRoot.Length > 0;
+        void Show(List<HistoryItem> values)
         {
-            var entries = await _vm.GetOneDriveHistoryAsync(_game);
-            _oneDrive = entries.Select(e => new HistoryItem(e.Name, e.DateText, FileUtil.FormatSize(e.SizeBytes))).ToList();
+            if (webDav) _webDav = values;
+            else _oneDrive = values;
+            list.ItemsSource = values;
+            OnPropertyChanged(webDav ? nameof(WebDavCount) : nameof(OneDriveCount));
+            OnPropertyChanged(webDav ? nameof(WebDavHeader) : nameof(OneDriveHeader));
         }
-        if (_game.IsWebDav && !string.IsNullOrEmpty(_vm.Config.WebDavUrl))
+        Show([]);
+        hint.SetResourceReference(TextBlock.ForegroundProperty, "TextSecBrush");
+        try
         {
-            var entries = await _vm.GetWebDavHistoryAsync(_game);
-            _webDav = entries.Select(e => new HistoryItem(e.Name, e.DateText, "")).ToList();
+            if (enabled)
+            {
+                hint.Text = Localization.T("Hist.Loading");
+                var entries = webDav ? await _vm.GetWebDavHistoryAsync(_game, _lifetime.Token)
+                    : await _vm.GetOneDriveHistoryAsync(_game, _lifetime.Token);
+                Show(entries.Select(e => new HistoryItem(e.Name, e.DateText,
+                    webDav ? "" : FileUtil.FormatSize(e.SizeBytes))).ToList());
+            }
+            hint.Text = Localization.T(webDav ? "Hist.EmptyWd" : "Hist.EmptyOd");
         }
-        OneDriveList.ItemsSource = _oneDrive;
-        WebDavList.ItemsSource = _webDav;
-        OnPropertyChanged(nameof(OneDriveCount));
-        OnPropertyChanged(nameof(WebDavCount));
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            hint.SetResourceReference(TextBlock.ForegroundProperty, "DangerBrush");
+            hint.Text = Localization.T("Hist.ReadFailed", webDav ? "WebDAV" : "OneDrive") +
+                        "\n" + WebDavClient.DescribeException(ex);
+            _vm.AppendLog(hint.Text);
+        }
     }
 
     private async void OnRestore(object sender, RoutedEventArgs e)
     {
+        if (!LocationIsCurrent()) return;
         // This window stays open beside the main one; two restores of one save must never run at once.
         if (!_vm.CanAct)
         {
@@ -71,10 +127,11 @@ public partial class HistoryWindow : Window
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        var webDav = WebDavList.SelectedItems.Count > 0;
-        if ((webDav ? WebDavList : OneDriveList).SelectedItem is not HistoryItem item)
+        var webDav = Sources.SelectedIndex == 1;
+        var selected = (webDav ? WebDavList : OneDriveList).SelectedItems;
+        if (selected.Count != 1 || selected[0] is not HistoryItem item)
         {
-            MessageBox.Show(this, Localization.T("Hist.SelectFirst"), Localization.T("Common.Info"),
+            MessageBox.Show(this, Localization.T(selected.Count > 1 ? "Hist.SelectOne" : "Hist.SelectFirst"), Localization.T("Common.Info"),
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
@@ -84,13 +141,14 @@ public partial class HistoryWindow : Window
             : new BackupSource($"OneDrive · {item.Name}", Constants.MethodOneDrive,
                 Path.Combine(_vm.Config.CloudRoot, _game.Game.Name, item.Name));
         if (MessageBox.Show(this, _vm.RestoreConfirmMessage(_game, source), Localization.T("Msg.RestoreConfirmTitle"),
-                MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
         {
             return;
         }
         try
         {
-            if (!await _vm.RestoreFromHistoryAsync(_game, item.Name, webDav))
+            if (!LocationIsCurrent() || !_vm.CanAct || !await _vm.RestoreFromHistoryAsync(_game, item.Name, webDav) ||
+                _lifetime.IsCancellationRequested)
                 return;
             MessageBox.Show(this, Localization.T("Hist.RestoreSuccess", _game.Name, item.Name), Localization.T("Common.Success"),
                 MessageBoxButton.OK, MessageBoxImage.Information);
@@ -98,71 +156,94 @@ public partial class HistoryWindow : Window
         }
         catch (Exception ex)
         {
+            if (_lifetime.IsCancellationRequested) return;
             MessageBox.Show(this, Localization.T("Msg.RestoreFailed", ex.Message), Localization.T("Common.Error"),
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
-    private async void OnDelete(object sender, RoutedEventArgs e)
+    private async void OnDelete(object sender, RoutedEventArgs e) => await RunSelectionAsync(delete: true);
+
+    private async void OnDownload(object sender, RoutedEventArgs e) => await RunSelectionAsync(delete: false);
+
+    private async Task RunSelectionAsync(bool delete)
     {
-        if (OneDriveList.SelectedItems.Count > 0)
+        if (!LocationIsCurrent()) return;
+        if (!_vm.CanAct)
         {
-            var selected = OneDriveList.SelectedItems.OfType<HistoryItem>().ToList();
-            if (MessageBox.Show(this, Localization.T("Hist.DeleteConfirmOd", selected.Count), Localization.T("Common.Confirm"),
-                    MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
-            {
-                return;
-            }
-            foreach (var item in selected)
-                await _vm.DeleteOneDriveBackupAsync(_game, item.Name);
+            MessageBox.Show(this, Localization.T("Main.Busy"), Localization.T("Common.Info"));
+            return;
         }
-        else if (WebDavList.SelectedItems.Count > 0)
+        var webDav = Sources.SelectedIndex == 1;
+        var selected = (webDav ? WebDavList : OneDriveList).SelectedItems.Cast<HistoryItem>().ToArray();
+        if (selected.Length == 0)
         {
-            var selected = WebDavList.SelectedItems.OfType<HistoryItem>().ToList();
-            if (MessageBox.Show(this, Localization.T("Hist.DeleteConfirmWd", selected.Count), Localization.T("Common.Confirm"),
-                    MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
-            {
+            MessageBox.Show(this, Localization.T(delete ? "Hist.SelectDelete" : "Hist.SelectDownload"),
+                Localization.T("Common.Info"));
+            return;
+        }
+        var destination = "";
+        if (delete)
+        {
+            var prompt = Localization.T(webDav ? "Hist.DeleteConfirmWd" : "Hist.DeleteConfirmOd", selected.Length);
+            if (MessageBox.Show(this, prompt, Localization.T("Common.Confirm"), MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
                 return;
-            }
-            foreach (var item in selected)
-                await _vm.DeleteWebDavBackupAsync(_game, item.Name);
         }
         else
         {
-            MessageBox.Show(this, Localization.T("Hist.SelectDelete"), Localization.T("Common.Info"),
-                MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
+            var dialog = new OpenFolderDialog { Title = Localization.T("Hist.PickDownloadDir") };
+            if (dialog.ShowDialog(this) != true) return;
+            destination = dialog.FolderName;
         }
-        await LoadAsync();
-        // The newest backup may be gone, which changes the game's status in the main window.
-        _ = _vm.RefreshGamesAsync();
-    }
-
-    private async void OnDownload(object sender, RoutedEventArgs e)
-    {
-        var dialog = new OpenFolderDialog { Title = Localization.T("Hist.PickDownloadDir") };
-        if (dialog.ShowDialog(this) != true)
-            return;
-        var destDir = dialog.FolderName;
-        var count = 0;
-        foreach (var item in OneDriveList.SelectedItems.OfType<HistoryItem>())
+        if (!_vm.CanAct || !LocationIsCurrent()) return;
+        var failures = new List<string>();
+        var downloads = new List<string>();
+        Actions.IsEnabled = RefreshButton.IsEnabled = false;
+        try
         {
-            await _vm.DownloadOneDriveBackupAsync(_game, item.Name, destDir);
-            count++;
+            await _vm.RunBusyAsync(Localization.T(delete ? "Hist.Deleting" : "Hist.Downloading", selected.Length),
+                async token =>
+                {
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _lifetime.Token);
+                    foreach (var item in selected)
+                    {
+                        linked.Token.ThrowIfCancellationRequested();
+                        if (!LocationIsCurrent()) return;
+                        try
+                        {
+                            if (delete)
+                                await _vm.DeleteBackupAsync(_game, item.Name, webDav, linked.Token);
+                            else
+                                downloads.Add(await _vm.DownloadBackupAsync(_game, item.Name, webDav, destination, linked.Token));
+                        }
+                        catch (Exception ex) when (!linked.IsCancellationRequested)
+                        {
+                            var reason = $"{item.Name} · {WebDavClient.DescribeException(ex)}";
+                            failures.Add(reason);
+                            _vm.AppendLog(reason);
+                        }
+                    }
+                });
         }
-        foreach (var item in WebDavList.SelectedItems.OfType<HistoryItem>())
+        catch (OperationCanceledException) { return; }
+        catch (Exception ex) { failures.Add(ex.Message); }
+        finally
         {
-            await _vm.DownloadWebDavBackupAsync(_game, item.Name, destDir);
-            count++;
+            Actions.IsEnabled = RefreshButton.IsEnabled = true;
+            if (delete)
+            {
+                _ = _vm.RefreshGamesAsync();
+                await LoadAsync();
+            }
         }
-        if (count == 0)
-        {
-            MessageBox.Show(this, Localization.T("Hist.SelectDownload"), Localization.T("Common.Info"),
-                MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
-        }
-        MessageBox.Show(this, Localization.T("Hist.DownloadDone", count, destDir), Localization.T("Common.Done"),
-            MessageBoxButton.OK, MessageBoxImage.Information);
+        if (_lifetime.IsCancellationRequested) return;
+        if (failures.Count > 0)
+            MessageBox.Show(this, Localization.T("Hist.Failures", failures.Count, string.Join("\n", failures.Take(6))),
+                Localization.T("Common.Error"), MessageBoxButton.OK, MessageBoxImage.Warning);
+        else if (downloads.Count > 0)
+            MessageBox.Show(this, Localization.T("Hist.DownloadDone", downloads.Count,
+                downloads.Count == 1 ? downloads[0] : destination), Localization.T("Common.Done"));
     }
 
     private void OnClose(object sender, RoutedEventArgs e)

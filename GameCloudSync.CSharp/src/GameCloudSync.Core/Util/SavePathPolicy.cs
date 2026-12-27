@@ -60,7 +60,7 @@ public static class SavePathPolicy
 
         // Backups are written to <cloud root>\<game>; inside the save folder they would trigger more backups.
         if (!string.IsNullOrWhiteSpace(cloudRoot) && TryNormalize(Path.Combine(cloudRoot.Trim(), gameName ?? "")) is { } backups
-            && IsSameOrAncestor(full, backups))
+            && (IsSameOrAncestor(full, backups) || IsSameOrAncestor(backups, full)))
             return SavePathError.ContainsBackupFolder;
 
         return SavePathError.None;
@@ -84,6 +84,9 @@ public static class SavePathPolicy
         return games.FirstOrDefault(game => DirectoryIdentity(game.Save) is { } existing
             && (IsSameOrAncestor(existing, candidate) || IsSameOrAncestor(candidate, existing)));
     }
+
+    public static bool ContainsDirectory(string parent, string child) =>
+        DirectoryIdentity(parent) is { } a && DirectoryIdentity(child) is { } b && IsSameOrAncestor(a, b);
 
     private static string? DirectoryIdentity(string path)
     {

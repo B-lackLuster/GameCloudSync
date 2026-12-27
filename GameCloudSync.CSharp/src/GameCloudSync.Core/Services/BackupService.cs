@@ -4,7 +4,7 @@ using GameCloudSync.Core.Util;
 
 namespace GameCloudSync.Core.Services;
 
-public sealed class BackupService
+public sealed partial class BackupService
 {
     private const string SnapshotPrefix = "pre-restore_";
     private static readonly TimeSpan StaleIncompleteAge = TimeSpan.FromHours(24);
@@ -321,6 +321,7 @@ public sealed class BackupService
         Action<string> log,
         CancellationToken ct = default)
     {
+        ValidateHistoryEntry(game, backupName, config, webDav: false);
         var backupPath = Path.Combine(config.CloudRoot, game.Name, backupName);
         await RestoreWithSnapshotAsync(game, config.CloudRoot, log,
             staging => CopyRestoreSourceAsync(backupPath, staging, ct), ct);
@@ -336,6 +337,7 @@ public sealed class BackupService
         Action<string> log,
         CancellationToken ct = default)
     {
+        ValidateHistoryEntry(game, backupName, config, webDav: true);
         using var wc = _webDavFactory(config.WebDavUrl, webDavPassword);
         var remoteDir = $"{game.Name}/{backupName}";
         log(Localization.T("Log.RestoreWdStart", remoteDir));
@@ -540,20 +542,19 @@ public sealed class BackupService
         if (string.IsNullOrEmpty(config.CloudRoot))
             return Task.FromResult(result);
         var gameCloudDir = Path.Combine(config.CloudRoot, game.Name);
-        if (!Directory.Exists(gameCloudDir))
-            return Task.FromResult(result);
         try
         {
             foreach (var dir in Directory.EnumerateDirectories(gameCloudDir))
             {
+                ct.ThrowIfCancellationRequested();
                 var name = Path.GetFileName(dir);
-                if (name.StartsWith("save_", StringComparison.Ordinal))
+                if (BackupName.IsFolderName(name))
                     result.Add(name);
             }
         }
-        catch
+        catch (DirectoryNotFoundException) when (Directory.Exists(config.CloudRoot))
         {
-            return Task.FromResult(new List<string>());
+            return Task.FromResult(result);
         }
         result.Sort((a, b) =>
         {
@@ -574,7 +575,7 @@ public sealed class BackupService
         {
             return await ListWebDavBackupsOrThrowAsync(game, config, webDavPassword, ct);
         }
-        catch
+        catch (Exception ex) when (!IsCancelled(ex, ct))
         {
             // return what we have
             return new List<BackupEntry>();
@@ -606,7 +607,7 @@ public sealed class BackupService
         }
         foreach (var (href, name) in items)
         {
-            if (!name.StartsWith("save_", StringComparison.Ordinal))
+            if (!BackupName.IsFolderName(name) || !href.EndsWith('/'))
                 continue;
             var (ts, _) = BackupName.Parse(name);
             var dateText = BackupName.ToDateTime(ts)?.ToString("yyyy-MM-dd HH:mm:ss") ?? Localization.T("Common.UnknownTime");
@@ -680,7 +681,15 @@ public sealed class BackupService
         long odCloudTime = 0;
         if (hasOneDrive)
         {
-            var odNames = await ListOneDriveBackupsAsync(game, config, ct);
+            List<string> odNames;
+            try
+            {
+                odNames = await ListOneDriveBackupsAsync(game, config, ct);
+            }
+            catch (Exception ex) when (!IsCancelled(ex, ct))
+            {
+                return Problem(Localization.T("Hist.ReadFailed", Constants.TargetOneDrive), ex.Message);
+            }
             if (odNames.Count > 0)
             {
                 var latestDir = Path.Combine(config.CloudRoot, game.Name, odNames[0]);

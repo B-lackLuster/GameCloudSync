@@ -23,6 +23,19 @@ internal sealed class FakeWebDavServer
 
     public IEnumerable<DavRequest> Puts => Requests.Where(r => r.Method == "PUT");
 
+    public static HttpResponseMessage Listing(params string[] paths)
+    {
+        var entries = paths.Select(path => $"""
+            <d:response><d:href>{path}</d:href><d:propstat>
+              <d:prop><d:resourcetype>{(path.EndsWith('/') ? "<d:collection/>" : "")}</d:resourcetype></d:prop>
+              <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+            """);
+        return new HttpResponseMessage((HttpStatusCode)207)
+        {
+            Content = new StringContent($"<d:multistatus xmlns:d=\"DAV:\">{string.Concat(entries)}</d:multistatus>")
+        };
+    }
+
     public BackupService CreateBackupService(string? snapshotRoot = null) =>
         new((url, password) => new WebDavClient(url, "", password, messageHandler: new Handler(this)), snapshotRoot);
 
