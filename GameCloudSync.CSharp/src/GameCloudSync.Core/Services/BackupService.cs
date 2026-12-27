@@ -271,30 +271,37 @@ public sealed partial class BackupService
     private static async Task PublishToWebDavAsync(WebDavClient wc, string gameName, string serverUrl, string source,
         string timestamp, Action<string> log, CancellationToken ct)
     {
-        var backupName = $"save_{timestamp}_mtime{FileUtil.GetLatestMTime(source)}";
-        var finalDir = $"{gameName}/{backupName}";
+        var mtime = FileUtil.GetLatestMTime(source);
+        var backupName = $"save_{timestamp}_mtime{mtime}";
         if (MoveUnsupported.ContainsKey(serverUrl))
         {
-            await UploadInPlaceAsync(wc, source, finalDir, ct);
+            await UploadInPlaceAsync(wc, source, gameName, timestamp, mtime, ct);
             return;
         }
 
-        var incompleteDir = $"{gameName}/{Constants.IncompleteBackupPrefix}{backupName}";
+        var incompleteDir = $"{gameName}/{Constants.IncompleteBackupPrefix}{backupName}_{Guid.NewGuid():N}";
         var moved = false;
         try
         {
-            await UploadOrThrowAsync(wc, source, incompleteDir, ct);
-            var status = await wc.MoveAsync(incompleteDir, finalDir, collection: true, overwrite: true, ct);
-            if (status is 201 or 204)
+            await wc.UploadDirAsync(source, incompleteDir, ct);
+            for (var n = 1; n <= 100; n++)
             {
-                moved = true;
+                var name = n == 1 ? backupName : $"save_{timestamp}_{n}_mtime{mtime}";
+                var status = await wc.MoveAsync(incompleteDir, $"{gameName}/{name}", collection: true, overwrite: false, ct);
+                if (status is 201 or 204)
+                {
+                    moved = true;
+                    return;
+                }
+                if (status == 412) continue; // Another upload already owns that name.
+                if (status is not (405 or 501))
+                    throw new WebDavException(status, WebDavClient.DescribeStatus(status));
+                MoveUnsupported[serverUrl] = true;
+                log(Localization.T("Log.WebDavMoveFallback", status));
+                await UploadInPlaceAsync(wc, source, gameName, timestamp, mtime, ct);
                 return;
             }
-            // No server-side rename: fall back to uploading in place, as older versions did.
-            if (status is not (429 or 503 or 504))
-                MoveUnsupported[serverUrl] = true;
-            log(Localization.T("Log.WebDavMoveFallback", status));
-            await UploadInPlaceAsync(wc, source, finalDir, ct);
+            throw new WebDavException(412, WebDavClient.DescribeStatus(412));
         }
         finally
         {
@@ -305,22 +312,30 @@ public sealed partial class BackupService
         }
     }
 
-    private static async Task UploadInPlaceAsync(WebDavClient wc, string source, string finalDir, CancellationToken ct)
+    private static async Task UploadInPlaceAsync(WebDavClient wc, string source, string gameName, string timestamp,
+        long mtime, CancellationToken ct)
     {
+        var name = $"save_{timestamp}_p{DateTime.Now:fffffff}_{Guid.NewGuid():N}_mtime{mtime}";
+        var finalDir = $"{gameName}/{name}";
         try
         {
-            await UploadOrThrowAsync(wc, source, finalDir, ct);
+            await wc.UploadDirAsync(source, finalDir, ct);
+            await wc.MarkCompleteAsync($"{gameName}/{BackupName.CompletionFile(name)}", ct);
         }
         catch
         {
-            // Without MOVE the only protection is removing what was half uploaded.
+            // The unique name is ours. If cleanup also fails, listings still require the marker.
             try { await wc.DeleteCollectionAsync(finalDir, CancellationToken.None); } catch { /* best effort */ }
             throw;
         }
     }
 
-    private static Task UploadOrThrowAsync(WebDavClient wc, string source, string remoteDir, CancellationToken ct) =>
-        wc.UploadDirAsync(source, remoteDir, ct);
+    private static async Task EnsurePublishedAsync(WebDavClient wc, string game, string name, CancellationToken ct)
+    {
+        if (BackupName.NeedsCompletion(name) &&
+            !PublishedFolders(await wc.ListChildrenAsync(game, ct)).Any(entry => entry.Name == name))
+            throw new InvalidDataException(Localization.T("Err.BackupIncomplete"));
+    }
 
     // ---------------- Restore ----------------
 
@@ -349,6 +364,7 @@ public sealed partial class BackupService
     {
         ValidateHistoryEntry(game, backupName, config, webDav: true);
         using var wc = _webDavFactory(config.WebDavUrl, webDavPassword);
+        await EnsurePublishedAsync(wc, game.Name, backupName, ct);
         var remoteDir = $"{game.Name}/{backupName}";
         log(Localization.T("Log.RestoreWdStart", remoteDir));
         var count = 0;
@@ -567,6 +583,7 @@ public sealed partial class BackupService
             return Task.FromResult(result);
         }
         result = result.OrderByDescending(n => SafeDirMTime(Path.Combine(gameCloudDir, n)))
+            .ThenByDescending(n => BackupName.Sequence(n))
             .ThenByDescending(n => n, StringComparer.Ordinal).ToList();
         return Task.FromResult(result);
     }
@@ -605,22 +622,30 @@ public sealed partial class BackupService
         List<(string Href, string Name)> items;
         try
         {
-            items = await wc.PropFindAsync(game.Name, ct: ct);
+            items = await wc.ListChildrenAsync(game.Name, ct);
         }
         catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
         {
             return result;
         }
-        foreach (var (href, name) in items)
+        foreach (var (href, name) in PublishedFolders(items))
         {
-            if (!BackupName.IsFolderName(name) || !href.EndsWith('/'))
-                continue;
             var (ts, _) = BackupName.Parse(name);
             var dateText = BackupName.ToDateTime(ts)?.ToString("yyyy-MM-dd HH:mm:ss") ?? Localization.T("Common.UnknownTime");
             result.Add(new BackupEntry(name, href, dateText, 0));
         }
-        result.Sort((a, b) => string.CompareOrdinal(b.Name, a.Name));
         return result;
+    }
+
+    private static IEnumerable<(string Href, string Name)> PublishedFolders(List<(string Href, string Name)> items)
+    {
+        var files = items.Where(i => !i.Href.EndsWith('/')).Select(i => i.Name).ToHashSet(StringComparer.Ordinal);
+        return items.Where(i => i.Href.EndsWith('/') && BackupName.IsFolderName(i.Name) &&
+                (!BackupName.NeedsCompletion(i.Name) || files.Contains(BackupName.CompletionFile(i.Name))))
+            .DistinctBy(i => i.Name, StringComparer.Ordinal)
+            .OrderByDescending(i => BackupTimeOf(i.Name))
+            .ThenByDescending(i => BackupName.Sequence(i.Name))
+            .ThenByDescending(i => i.Name, StringComparer.Ordinal);
     }
 
     /// <summary>Asks the WebDAV server whether it can be reached with the configured address and login.</summary>
@@ -825,7 +850,8 @@ public sealed partial class BackupService
             return Task.CompletedTask;
 
         // Leftovers of backups that were interrupted (crash, power loss) long ago.
-        foreach (var stale in Directory.EnumerateDirectories(gameCloudDir, Constants.IncompleteBackupPrefix + "*")
+        foreach (var stale in Directory.EnumerateDirectories(gameCloudDir, Constants.IncompleteBackupPrefix + "save_*")
+                     .Where(d => IsStaleIncomplete(Path.GetFileName(d)))
                      .Where(d => DateTime.UtcNow - Directory.GetLastWriteTimeUtc(d) > StaleIncompleteAge)
                      .ToList())
         {
@@ -833,8 +859,10 @@ public sealed partial class BackupService
         }
 
         var backups = Directory.EnumerateDirectories(gameCloudDir)
-            .Where(d => Path.GetFileName(d).StartsWith("save_", StringComparison.Ordinal))
+            .Where(d => BackupName.IsManaged(Path.GetFileName(d)))
             .OrderBy(SafeDirMTime)
+            .ThenBy(d => BackupName.Sequence(Path.GetFileName(d)))
+            .ThenBy(d => d, StringComparer.Ordinal)
             .ToList();
         var excess = backups.Count - maxBackups;
         for (var i = 0; i < excess; i++)
@@ -849,20 +877,17 @@ public sealed partial class BackupService
     {
         if (maxBackups <= 0)
             maxBackups = Constants.DefaultMaxBackups;
-        var items = await wc.PropFindAsync(gameName, ct: ct);
-        foreach (var stale in items.Select(i => i.Name).Where(IsStaleIncomplete).ToList())
+        var items = await wc.ListChildrenAsync(gameName, ct);
+        foreach (var stale in items.Where(i => i.Href.EndsWith('/')).Select(i => i.Name).Where(IsStaleIncomplete))
         {
             try { await wc.DeleteCollectionAsync($"{gameName}/{stale}", ct); } catch { /* retried next time */ }
         }
 
-        var names = items.Where(i => i.Name.StartsWith("save_", StringComparison.Ordinal))
-            .Select(i => i.Name)
-            .OrderByDescending(n => n)
-            .ToList();
+        var names = PublishedFolders(items).Select(i => i.Name).Where(BackupName.IsManaged).ToList();
         for (var i = names.Count - 1; i >= maxBackups; i--)
         {
             ct.ThrowIfCancellationRequested();
-            await wc.DeletePathAsync($"{gameName}/{names[i]}", ct);
+            await DeleteRemoteVersionAsync(wc, gameName, names[i], ct);
         }
     }
 
@@ -870,7 +895,12 @@ public sealed partial class BackupService
     {
         if (!name.StartsWith(Constants.IncompleteBackupPrefix, StringComparison.Ordinal))
             return false;
-        var (ts, _) = BackupName.Parse(name[Constants.IncompleteBackupPrefix.Length..]);
+        var version = name[Constants.IncompleteBackupPrefix.Length..];
+        var pos = version.LastIndexOf('_');
+        if (pos >= 0 && Guid.TryParseExact(version[(pos + 1)..], "N", out _))
+            version = version[..pos];
+        if (!BackupName.IsManaged(version)) return false;
+        var (ts, _) = BackupName.Parse(version);
         return BackupName.ToDateTime(ts) is { } started && DateTime.Now - started > StaleIncompleteAge;
     }
 

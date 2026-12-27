@@ -102,6 +102,25 @@ public sealed class WebDavClientTests : IDisposable
     }
 
     [Fact]
+    public async Task Download_AmbiguousWindowsNames_StopsBeforeWriting()
+    {
+        using var client = new WebDavClient("https://example.test/dav", "", "",
+            messageHandler: new Handler(_ => Listing(Entry("/dav/game/Slot.dat") + Entry("/dav/game/slot.dat"))));
+        await Assert.ThrowsAsync<InvalidDataException>(() => client.DownloadDirAsync("game", _root));
+        Assert.Empty(Directory.GetFiles(_root));
+    }
+
+    [Fact]
+    public async Task ListChildren_ExcludesSelfEvenWhenTheGameIsNamedLikeABackup()
+    {
+        using var client = new WebDavClient("https://example.test/dav", "", "",
+            messageHandler: new Handler(_ => Listing(Entry("/dav/save_game/", true) +
+                Entry("/dav/save_game/save_20261201_120000/", true))));
+        var children = await client.ListChildrenAsync("save_game", default);
+        Assert.Equal("save_20261201_120000", Assert.Single(children).Name);
+    }
+
+    [Fact]
     public async Task Download_EncodedPathTraversal_IsRejected()
     {
         using var client = new WebDavClient("https://example.test/dav", "", "",

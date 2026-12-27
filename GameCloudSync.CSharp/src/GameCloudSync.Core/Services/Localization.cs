@@ -410,6 +410,7 @@ public sealed class Localization : INotifyPropertyChanged
         // Backup safety
         ["Err.BackupUnstable"] = "{0} 的存档仍在写入，已停止备份。请等游戏保存完毕后重试。",
         ["Err.BackupEmpty"] = "存档目录里没有文件，未创建备份。请检查存档路径。",
+        ["Err.BackupIncomplete"] = "这个备份尚未上传完成，请稍后刷新历史备份。",
         ["Err.RestoreEmpty"] = "所选备份没有文件，已取消恢复。请选择其他版本。",
         ["Err.SaveChanged"] = "恢复期间本地存档发生了变化，已停止替换。请退出游戏后重试。",
         ["Err.BackupChanged"] = "复制期间备份内容发生了变化，已取消恢复。请等同步完成后重试。",
@@ -1008,6 +1009,7 @@ public sealed class Localization : INotifyPropertyChanged
         // Backup safety
         ["Err.BackupUnstable"] = "The save for {0} kept changing. Wait for the game to finish saving and try again.",
         ["Err.BackupEmpty"] = "The save folder has no files. No backup was created. Check the save path.",
+        ["Err.BackupIncomplete"] = "This backup has not finished uploading. Refresh Backup History later.",
         ["Err.RestoreEmpty"] = "The selected backup contains no files. Restore cancelled. Choose another version.",
         ["Err.SaveChanged"] = "The local save changed during restore. Replacement stopped. Close the game and try again.",
         ["Err.BackupChanged"] = "The backup changed while it was being copied. Restore cancelled. Wait for sync to finish and try again.",

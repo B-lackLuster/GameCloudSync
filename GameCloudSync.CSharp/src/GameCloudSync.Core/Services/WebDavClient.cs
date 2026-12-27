@@ -203,6 +203,32 @@ public sealed class WebDavClient : IDisposable
         return names;
     }
 
+    // Depth 1 replies include the requested folder itself, which might also start with "save_".
+    public async Task<List<(string Href, string Name)>> ListChildrenAsync(string path, CancellationToken ct)
+    {
+        var items = await PropFindAsync(path, ct: ct);
+        var parent = $"{_urlPath}/{path.Trim('/')}".TrimEnd('/');
+        var children = new List<(string, string)>();
+        foreach (var item in items)
+        {
+            var full = DecodeHrefPath(item.Href);
+            if (full == parent) continue;
+            if (full != $"{parent}/{item.Name}" || item.Name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                item.Name is "." or ".." || item.Name.EndsWith('.') || item.Name.EndsWith(' '))
+                throw new InvalidDataException(Localization.T("Hist.InvalidName", item.Name));
+            children.Add(item);
+        }
+        return children;
+    }
+
+    // The sibling marker is created last and is never part of the restored game folder.
+    public async Task MarkCompleteAsync(string path, CancellationToken ct)
+    {
+        var (status, _) = await RequestAsync("PUT", path, contentFactory: () => new StringContent("complete"), ct: ct);
+        if (!IsPutOk(status))
+            throw new WebDavException(status, Localization.T("Err.WebDavUpload", path, DescribeStatus(status)));
+    }
+
     public async Task<bool> PutFileAsync(string localPath, string remotePath, CancellationToken ct = default) =>
         IsPutOk(await PutCoreAsync(localPath, remotePath, ct));
 
@@ -350,17 +376,14 @@ public sealed class WebDavClient : IDisposable
     private async Task CollectFilesAsync(string remoteDir, string localDir, List<(string, string)> result, CancellationToken ct)
     {
         Directory.CreateDirectory(localDir);
-        var items = await PropFindAsync(remoteDir, ct: ct);
-        var serverPath = $"{_urlPath}/{remoteDir.TrimStart('/')}".TrimEnd('/');
+        var items = await ListChildrenAsync(remoteDir, ct);
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (href, name) in items)
         {
             ct.ThrowIfCancellationRequested();
-            var hrefPath = DecodeHrefPath(href);
-            if (hrefPath == serverPath)
-                continue;
-            if (string.IsNullOrWhiteSpace(name) || name is "." or ".." ||
+            if (!names.Add(name) || string.IsNullOrWhiteSpace(name) || name is "." or ".." ||
                 name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-                throw new InvalidDataException($"Invalid WebDAV filename: {name}");
+                throw new InvalidDataException(Localization.T("Hist.InvalidName", name));
             var localChild = Path.Combine(localDir, name);
             if (href.EndsWith('/'))
             {

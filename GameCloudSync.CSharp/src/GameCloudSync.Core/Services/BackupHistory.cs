@@ -36,6 +36,7 @@ public sealed partial class BackupService
             if (webDav)
             {
                 using var client = _webDavFactory(config.WebDavUrl, password);
+                await EnsurePublishedAsync(client, game.Name, name, ct);
                 await client.DownloadDirAsync($"{game.Name}/{name}", staging, ct);
                 FileUtil.ApplyBackupMTime(name, staging);
             }
@@ -67,8 +68,7 @@ public sealed partial class BackupService
         if (webDav)
         {
             using var client = _webDavFactory(config.WebDavUrl, password);
-            if (!await client.DeleteCollectionAsync($"{game.Name}/{name}", ct))
-                throw new IOException(Localization.T("Hist.DeleteFailed", name));
+            await DeleteRemoteVersionAsync(client, game.Name, name, ct);
             return;
         }
         var path = Path.Combine(config.CloudRoot, game.Name, name);
@@ -78,5 +78,13 @@ public sealed partial class BackupService
             config.Games.Any(g => SavePathPolicy.ContainsDirectory(path, g.Save)))
             throw new IOException(Localization.T("Hist.ContainsSave"));
         FileUtil.DeleteDirectorySafe(path);
+    }
+
+    private static async Task DeleteRemoteVersionAsync(WebDavClient client, string game, string name, CancellationToken ct)
+    {
+        if (!await client.DeleteCollectionAsync($"{game}/{name}", ct))
+            throw new IOException(Localization.T("Hist.DeleteFailed", name));
+        if (BackupName.NeedsCompletion(name))
+            await client.DeletePathAsync($"{game}/{BackupName.CompletionFile(name)}", ct);
     }
 }
