@@ -43,7 +43,7 @@ public static class SavePathPolicy
         string full;
         try
         {
-            full = Normalize(path);
+            full = Normalize(OrdinaryPath(path));
         }
         catch (Exception ex) when (IsPathException(ex))
         {
@@ -52,15 +52,21 @@ public static class SavePathPolicy
         if (Path.GetDirectoryName(full) is null)
             return SavePathError.DriveRoot;
 
+        var resolved = full.StartsWith(@"\\", StringComparison.Ordinal) ? full : DirectoryIdentity(full) ?? full;
+        if (Path.GetDirectoryName(resolved) == null)
+            return SavePathError.DriveRoot;
         foreach (var folder in protectedFolders ?? DefaultProtectedFolders())
         {
-            if (TryNormalize(folder) is { } protectedFull && IsSameOrAncestor(full, protectedFull))
+            if (TryNormalize(OrdinaryPath(folder)) is { } protectedFull &&
+                (IsSameOrAncestor(full, protectedFull) || IsSameOrAncestor(resolved, protectedFull)))
                 return SavePathError.TooBroad;
         }
 
         // Backups are written to <cloud root>\<game>; inside the save folder they would trigger more backups.
         if (!string.IsNullOrWhiteSpace(cloudRoot) && TryNormalize(Path.Combine(cloudRoot.Trim(), gameName ?? "")) is { } backups
-            && (IsSameOrAncestor(full, backups) || IsSameOrAncestor(backups, full)))
+            && (IsSameOrAncestor(full, backups) || IsSameOrAncestor(backups, full)
+                || (!backups.StartsWith(@"\\", StringComparison.Ordinal) && DirectoryIdentity(backups) is { } identity &&
+                    (IsSameOrAncestor(resolved, identity) || IsSameOrAncestor(identity, resolved)))))
             return SavePathError.ContainsBackupFolder;
 
         return SavePathError.None;
@@ -88,13 +94,47 @@ public static class SavePathPolicy
     public static bool ContainsDirectory(string parent, string child) =>
         DirectoryIdentity(parent) is { } a && DirectoryIdentity(child) is { } b && IsSameOrAncestor(a, b);
 
-    private static string? DirectoryIdentity(string path)
+    /// <summary>Detect overlaps in both directions, including another game's cloud folder.</summary>
+    public static string? OverlapProblem(string save, string name, string cloudRoot, IEnumerable<GameConfig> others)
+    {
+        if (DirectoryIdentity(save) is not { } candidate) return null;
+        var backups = string.IsNullOrWhiteSpace(cloudRoot) ? null : DirectoryIdentity(Path.Combine(cloudRoot, name));
+        static bool Overlaps(string a, string b) => IsSameOrAncestor(a, b) || IsSameOrAncestor(b, a);
+        if (backups != null && Overlaps(candidate, backups))
+            return Describe(SavePathError.ContainsBackupFolder);
+        foreach (var other in others)
+        {
+            var existing = DirectoryIdentity(other.Save);
+            if (existing != null && Overlaps(candidate, existing))
+                return Localization.T("FindSave.OverlapAdd", other.Name);
+            if (backups == null) continue;
+            if ((existing != null && Overlaps(existing, backups)) ||
+                (DirectoryIdentity(Path.Combine(cloudRoot, other.Name)) is { } theirBackup &&
+                 Overlaps(candidate, theirBackup)))
+                return Localization.T("SavePath.OtherBackups", other.Name);
+        }
+        return null;
+    }
+
+    public static string? OverlapProblem(GameConfig game, AppConfig config) =>
+        OverlapProblem(game.Save, game.Name, config.CloudRoot, config.Games.Where(other =>
+            !string.Equals(game.Name, other.Name, StringComparison.OrdinalIgnoreCase)));
+
+    private static string OrdinaryPath(string path)
     {
         // Windows also accepts extended spellings for ordinary drive and network paths.
         if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
             path = @"\\" + path[8..];
-        else if (path.Length >= 7 && path.StartsWith(@"\\?\", StringComparison.Ordinal) && path[5] == ':')
+        else if (path.Length >= 7 && (path.StartsWith(@"\\?\", StringComparison.Ordinal) ||
+                 path.StartsWith(@"\\.\", StringComparison.Ordinal)) && path[5] == ':')
             path = path[4..];
+        return path;
+    }
+
+    private static string? DirectoryIdentity(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        path = OrdinaryPath(path);
         if (!Path.IsPathFullyQualified(path) || TryNormalize(path) is not { } normalized)
             return null;
         var root = Path.GetPathRoot(normalized)!;

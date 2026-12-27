@@ -69,6 +69,13 @@ public partial class EditGameDialog : Window
             SaveBox.SelectAll();
             return;
         }
+        if (SavePathPolicy.OverlapProblem(save, name, _config.CloudRoot,
+                _games.Where(g => !ReferenceEquals(g, _game))) is { } overlap)
+        {
+            MessageBox.Show(this, overlap, Localization.T("Common.Error"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            SaveBox.Focus();
+            return;
+        }
         var methods = new List<string>();
         if (OneDriveCheck.IsChecked == true)
             methods.Add(Constants.MethodOneDrive);

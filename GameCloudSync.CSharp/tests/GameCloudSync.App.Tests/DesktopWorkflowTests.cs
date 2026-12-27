@@ -100,6 +100,20 @@ public sealed class DesktopWorkflowTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task CloudMerge_RejectsNestedSavesAgainstLocalGamesAndEarlierRows()
+    {
+        var count = await _vm.MergeCloudConfigAsync("OneDrive", "config.json", [
+            new() { Name = "nested", Save = Path.Combine(_root, "save", "profile") },
+            new() { Name = "new", Save = Path.Combine(_root, "another") },
+            new() { Name = "second", Save = Path.Combine(_root, "another", "slot") },
+            new() { Name = "inCloud", Save = Path.Combine(Versions, "save") }
+        ]);
+        Assert.Equal(1, count);
+        Assert.Equal(new[] { "game", "new" }, new ConfigStore(_root).Load().Games.Select(g => g.Name));
+        Assert.Equal("mine", File.ReadAllText(Slot));
+    }
+
     [Theory]
     [InlineData(ConflictChoice.UseCloud)]
     [InlineData(ConflictChoice.KeepLocal)]

@@ -33,6 +33,71 @@ public sealed class RestoreSnapshotTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task NestedSave_RefusesBackupAndRestoreWithoutChangingEitherGame(bool parent)
+    {
+        var other = parent ? _root : Path.Combine(_save, "profile");
+        Directory.CreateDirectory(other);
+        var second = Path.Combine(other, "second.sav");
+        File.WriteAllText(second, "separate progress");
+        File.WriteAllText(Path.Combine(_save, "slot.sav"), "mine");
+        _config.Games = [_game, new GameConfig { Name = "other", Save = other, Paused = true }];
+        var result = await _service.RunBackupAsync(_game, _config, "", _ => { });
+        Assert.Empty(result.Succeeded);
+        Assert.Single(result.Failures);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.RestoreFromOneDriveAsync(_game, "save_20260101_120000", _config, _ => { }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.PlanSyncAsync(_game, _config, ""));
+        Assert.Equal("mine", LocalSave());
+        Assert.Equal("separate progress", File.ReadAllText(second));
+        Assert.Empty(_service.ListRestoreSnapshots(_game));
+        Assert.Single(Directory.GetDirectories(Path.Combine(_config.CloudRoot, "game")));
+    }
+
+    [Fact]
+    public async Task Restore_RejectsSnapshotInsideSaveBeforeWritingAnything()
+    {
+        File.WriteAllText(Path.Combine(_save, "slot.sav"), "mine");
+        var nested = Path.Combine(_save, "snapshots");
+        var service = new BackupService(snapshotRoot: nested);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.RestoreFromOneDriveAsync(_game, "save_20260101_120000", _config, _ => { }));
+        Assert.Equal("mine", LocalSave());
+        Assert.False(Directory.Exists(nested));
+    }
+
+    [Fact]
+    public async Task Undo_RejectsSnapshotFromAnotherGame()
+    {
+        File.WriteAllText(Path.Combine(_save, "slot.sav"), "mine");
+        var foreign = Path.Combine(_root, "snapshots", "other", "pre-restore_20260101_120000_000");
+        Directory.CreateDirectory(foreign);
+        File.WriteAllText(Path.Combine(foreign, "slot.sav"), "other");
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            _service.RestoreFromSnapshotAsync(_game, foreign, _ => { }, config: _config));
+        Assert.Equal("mine", LocalSave());
+        Assert.Empty(_service.ListRestoreSnapshots(_game));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OverlappingCopy_RefusesBeforeDestinationCleanup(bool parent)
+    {
+        var dest = parent ? _root : Path.Combine(_save, "sub");
+        Directory.CreateDirectory(dest);
+        File.WriteAllText(Path.Combine(_save, "slot.sav"), "local");
+        var marker = Path.Combine(dest, "keep");
+        File.WriteAllText(marker, "unchanged");
+        await Assert.ThrowsAsync<IOException>(() =>
+            Util.FileUtil.CopyDirectoryConsistentAsync(_save, dest, attempts: 1));
+        Assert.Equal("local", LocalSave());
+        Assert.Equal("unchanged", File.ReadAllText(marker));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task EmptyRestoreSource_LeavesLocalSaveAndHistoryIntact(bool snapshot)
     {
         File.WriteAllText(Path.Combine(_save, "slot.sav"), "only copy");
@@ -136,6 +201,9 @@ public sealed class RestoreSnapshotTests : IDisposable
     [Fact]
     public async Task Snapshots_KeepOnlyTheNewest()
     {
+        var custom = Path.Combine(_root, "snapshots", "game", "pre-restore_001_mine");
+        Directory.CreateDirectory(custom);
+        File.WriteAllText(Path.Combine(custom, "keep"), "not a snapshot");
         for (var i = 0; i < Constants.MaxRestoreSnapshots + 2; i++)
         {
             await File.WriteAllTextAsync(Path.Combine(_save, "slot.sav"), $"local {i}");
@@ -144,6 +212,7 @@ public sealed class RestoreSnapshotTests : IDisposable
 
         var snapshots = _service.ListRestoreSnapshots(_game);
         Assert.Equal(Constants.MaxRestoreSnapshots, snapshots.Count);
+        Assert.Equal("not a snapshot", File.ReadAllText(Path.Combine(custom, "keep")));
         Assert.Equal($"local {Constants.MaxRestoreSnapshots + 1}",
             await File.ReadAllTextAsync(Path.Combine(snapshots[0].Path, "slot.sav")));
     }

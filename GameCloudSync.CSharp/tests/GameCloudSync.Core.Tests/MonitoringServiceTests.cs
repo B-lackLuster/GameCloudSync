@@ -51,6 +51,22 @@ public sealed class MonitoringServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task NestedGame_IsNeverWatchedOrRestoredEvenIfTheOtherIsPaused()
+    {
+        var config = Config(Constants.MethodOneDrive);
+        config.Games.Add(new() { Name = "other", Save = Path.Combine(_save, "profile"), Paused = true });
+        using var monitor = Monitor(new BackupService(), config);
+        Assert.False(monitor.Start());
+        var invoked = false;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => monitor.DuringRestoreAsync(config.Games[0], () =>
+        {
+            invoked = true;
+            return Task.CompletedTask;
+        }));
+        Assert.False(invoked);
+    }
+
+    [Fact]
     public async Task Restore_DoesNotLoseChangesToOtherGamesAndReattachesAfterReplacement()
     {
         var config = Config(Constants.MethodOneDrive);

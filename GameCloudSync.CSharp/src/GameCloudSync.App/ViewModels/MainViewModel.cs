@@ -519,7 +519,7 @@ public sealed class MainViewModel : ObservableObject
 
     /// <returns>False when the user cancelled before the save was replaced.</returns>
     public Task<bool> RestoreFromSnapshotAsync(GameItemViewModel item, string snapshotPath) =>
-        RunRestoreAsync(item, ct => _backupService.RestoreFromSnapshotAsync(item.Game, snapshotPath, AppendLog, ct));
+        RunRestoreAsync(item, ct => _backupService.RestoreFromSnapshotAsync(item.Game, snapshotPath, AppendLog, ct, _config));
 
     private async Task<bool> RunRestoreAsync(GameItemViewModel item, Func<CancellationToken, Task> restore)
     {
@@ -738,7 +738,7 @@ public sealed class MainViewModel : ObservableObject
                     AppendLog(Localization.T("Log.GameSkippedInvalid", game.Name, GameNames.Describe(nameError, game.Name)));
                 continue;
             }
-            if (SavePathProblem(game) is { } pathProblem)
+            if (SavePathProblem(game, result) is { } pathProblem)
             {
                 if (logInvalid)
                     AppendLog(Localization.T("Log.GameSkippedInvalid", game.Name, pathProblem));
@@ -754,12 +754,15 @@ public sealed class MainViewModel : ObservableObject
     /// Why a game coming from another PC's config can't be taken over (judged on the path as it will be
     /// used here), or null when its save path is fine.
     /// </summary>
-    public string? SavePathProblem(GameConfig game)
+    public string? SavePathProblem(GameConfig game, IEnumerable<GameConfig>? accepted = null)
     {
-        var toOneDrive = game.BackupMethods?.Contains(Constants.MethodOneDrive) == true;
-        var error = SavePathPolicy.Validate(FileUtil.FixSavePath(game.Save ?? ""), game.Name,
-            toOneDrive ? _config.CloudRoot : "");
-        return error == SavePathError.None ? null : SavePathPolicy.Describe(error);
+        var save = FileUtil.FixSavePath(game.Save ?? "");
+        var error = SavePathPolicy.Validate(save, game.Name, _config.CloudRoot);
+        if (error != SavePathError.None) return SavePathPolicy.Describe(error);
+        var others = _config.Games.Where(g => !string.Equals(g.Name, game.Name, StringComparison.OrdinalIgnoreCase));
+        if (accepted != null)
+            others = others.Concat(accepted.Select(g => new GameConfig { Name = g.Name, Save = FileUtil.FixSavePath(g.Save) }));
+        return SavePathPolicy.OverlapProblem(save, game.Name, _config.CloudRoot, others);
     }
 
     public async Task<int> ApplyPendingCloudUpdateAsync()

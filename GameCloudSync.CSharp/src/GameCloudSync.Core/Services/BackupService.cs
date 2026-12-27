@@ -119,6 +119,11 @@ public sealed partial class BackupService
             FailAll(Localization.T("Err.SaveDirMissing", game.Save));
             return result;
         }
+        if (SavePathPolicy.OverlapProblem(game, config) is { } overlap)
+        {
+            FailAll(overlap);
+            return result;
+        }
         // Creating a missing root would "back up" into a plain local folder that OneDrive never syncs.
         if (toOneDrive && !Directory.Exists(config.CloudRoot))
         {
@@ -358,6 +363,7 @@ public sealed partial class BackupService
         CancellationToken ct = default)
     {
         ValidateHistoryEntry(game, backupName, config, webDav: false);
+        ValidateRestoreLocation(game, config);
         var backupPath = Path.Combine(config.CloudRoot, game.Name, backupName);
         await RestoreWithSnapshotAsync(game, config.CloudRoot, log,
             staging => CopyRestoreSourceAsync(backupPath, staging, ct), ct);
@@ -374,6 +380,7 @@ public sealed partial class BackupService
         CancellationToken ct = default)
     {
         ValidateHistoryEntry(game, backupName, config, webDav: true);
+        ValidateRestoreLocation(game, config);
         using var wc = _webDavFactory(config.WebDavUrl, webDavPassword);
         await EnsurePublishedAsync(wc, game.Name, backupName, ct);
         var remoteDir = $"{game.Name}/{backupName}";
@@ -402,16 +409,31 @@ public sealed partial class BackupService
         if (dir is null || !Directory.Exists(dir))
             return Array.Empty<RestoreSnapshot>();
         return Directory.EnumerateDirectories(dir, SnapshotPrefix + "*")
+            .Where(IsSnapshot)
             .OrderByDescending(Path.GetFileName, StringComparer.Ordinal)
             .Select(path => new RestoreSnapshot(path, SnapshotTime(path), FileUtil.GetFolderSize(path)))
             .ToList();
     }
 
-    public async Task RestoreFromSnapshotAsync(GameConfig game, string snapshotPath, Action<string> log,
-        CancellationToken ct = default)
+    private void ValidateRestoreLocation(GameConfig game, AppConfig config)
     {
+        if (SavePathPolicy.OverlapProblem(game, config) is { } overlap)
+            throw new InvalidOperationException(overlap);
+        if (_snapshotRoot != null && SavePathPolicy.FindOverlappingGame(_snapshotRoot, config.Games) != null)
+            throw new InvalidOperationException(Localization.T("SavePath.SnapshotOverlap"));
+    }
+
+    public async Task RestoreFromSnapshotAsync(GameConfig game, string snapshotPath, Action<string> log,
+        CancellationToken ct = default, AppConfig? config = null)
+    {
+        if (config != null) ValidateRestoreLocation(game, config);
+        if (SnapshotDirFor(game) is not { } parent ||
+            !string.Equals(Path.GetDirectoryName(Path.GetFullPath(snapshotPath)), Path.GetFullPath(parent),
+                StringComparison.OrdinalIgnoreCase) ||
+            !IsSnapshot(snapshotPath))
+            throw new InvalidDataException(Localization.T("Hist.InvalidName", Path.GetFileName(snapshotPath)));
         // The current save is snapshotted too, so undoing a restore can itself be undone.
-        await RestoreWithSnapshotAsync(game, "", log,
+        await RestoreWithSnapshotAsync(game, config?.CloudRoot ?? "", log,
             staging => CopyRestoreSourceAsync(snapshotPath, staging, ct), ct);
         _baselines?.Pending.Clear(game.Name);
         log(Localization.T("Log.SnapshotRestored", game.Name, Path.GetFileName(snapshotPath)));
@@ -432,6 +454,9 @@ public sealed partial class BackupService
         var pathError = SavePathPolicy.Validate(game.Save, game.Name, cloudRoot);
         if (pathError != SavePathError.None)
             throw new InvalidOperationException(SavePathPolicy.Describe(pathError));
+        if (_snapshotRoot != null && (SavePathPolicy.ContainsDirectory(game.Save, _snapshotRoot) ||
+            SavePathPolicy.ContainsDirectory(_snapshotRoot, game.Save)))
+            throw new InvalidOperationException(Localization.T("SavePath.SnapshotOverlap"));
         ct.ThrowIfCancellationRequested();
         var before = FileUtil.SaveFingerprint(game.Save);
         var snapshot = before.Length == 0 ? null : await CreateRestoreSnapshotAsync(game, before, ct);
@@ -497,6 +522,14 @@ public sealed partial class BackupService
 
     private string? SnapshotDirFor(GameConfig game) =>
         _snapshotRoot is null ? null : Path.Combine(_snapshotRoot, SafeFolderName(game.Name));
+
+    private static bool IsSnapshot(string path)
+    {
+        var name = Path.GetFileName(path);
+        return name.StartsWith(SnapshotPrefix, StringComparison.Ordinal) &&
+            DateTime.TryParseExact(name[SnapshotPrefix.Length..], "yyyyMMdd_HHmmss_fff",
+                System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out _);
+    }
 
     private static DateTime SnapshotTime(string path)
     {
@@ -703,6 +736,8 @@ public sealed partial class BackupService
         var pathError = SavePathPolicy.Validate(game.Save, game.Name, hasOneDrive ? config.CloudRoot : "");
         if (pathError != SavePathError.None)
             return Problem(Localization.T("Status.PathInvalid"), SavePathPolicy.Describe(pathError));
+        if (SavePathPolicy.OverlapProblem(game, config) is { } overlap)
+            return Problem(Localization.T("Status.PathInvalid"), overlap);
         if (hasOneDrive && !Directory.Exists(config.CloudRoot))
             return Problem(Localization.T("Status.OneDriveMissing"),
                 Localization.T("Err.OneDriveRootMissing", config.CloudRoot));

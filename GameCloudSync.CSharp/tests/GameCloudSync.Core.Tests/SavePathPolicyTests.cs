@@ -68,6 +68,8 @@ public class SavePathPolicyTests
     [InlineData(@"C:\Users\Me")]
     [InlineData(@"c:\users\me\")]
     [InlineData(@"C:\Users\Me\Documents")]
+    [InlineData(@"\\?\C:\Users\Me\Documents")]
+    [InlineData(@"\\.\C:\Users\Me\Documents")]
     [InlineData(@"C:\Users")]
     public void ProtectedFolderOrItsParent_IsTooBroad(string path)
     {
@@ -82,6 +84,21 @@ public class SavePathPolicyTests
         Assert.Equal(SavePathError.ContainsBackupFolder, Check(@"D:\OneDrive", cloud));
         Assert.Equal(SavePathError.ContainsBackupFolder, Check(@"D:\OneDrive\GameBackups\Game", cloud));
         Assert.Equal(SavePathError.ContainsBackupFolder, Check(@"d:\onedrive\gamebackups\GAME\", cloud));
+        Assert.Equal(SavePathError.ContainsBackupFolder, Check(Path.Combine(cloud, "Game", "slot"), cloud));
+    }
+
+    [Theory]
+    [InlineData(@"D:\save", @"D:\save\game", true)]
+    [InlineData(@"D:\save\sub", @"D:\SAVE", true)]
+    [InlineData(@"D:\save", @"\\?\D:\Save\", true)]
+    [InlineData(@"D:\cloud\other\save", @"D:\save", true)]
+    [InlineData(@"D:\save", @"D:\cloud\game\save", true)]
+    [InlineData(@"D:\save", @"D:\save2", false)]
+    public void Overlaps_IncludeBothGamesAndTheirBackupDirectories(string save, string other, bool blocked)
+    {
+        var reason = SavePathPolicy.OverlapProblem(save, "game", @"D:\cloud", [new() { Name = "other", Save = other }]);
+        Assert.Equal(blocked, reason != null);
+        if (blocked) Assert.Contains("other", reason);
     }
 
     [Fact]

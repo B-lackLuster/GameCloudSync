@@ -27,7 +27,9 @@ public sealed partial class BackupService
         if ((!string.IsNullOrEmpty(config.CloudRoot) &&
              SavePathPolicy.ContainsDirectory(Path.Combine(config.CloudRoot, game.Name), destination)) ||
             SavePathPolicy.ContainsDirectory(game.Save, destination) ||
-            config.Games.Any(g => SavePathPolicy.ContainsDirectory(g.Save, destination)))
+            config.Games.Any(g => SavePathPolicy.ContainsDirectory(g.Save, destination) ||
+                (!string.IsNullOrEmpty(config.CloudRoot) &&
+                 SavePathPolicy.ContainsDirectory(Path.Combine(config.CloudRoot, g.Name), destination))))
             throw new IOException(Localization.T("Hist.PickOutside"));
 
         var staging = Path.Combine(destination, $".gcs-download-{Guid.NewGuid():N}");
@@ -74,8 +76,8 @@ public sealed partial class BackupService
         var path = Path.Combine(config.CloudRoot, game.Name, name);
         if (!Directory.Exists(path))
             throw new DirectoryNotFoundException(path);
-        if (SavePathPolicy.ContainsDirectory(path, game.Save) ||
-            config.Games.Any(g => SavePathPolicy.ContainsDirectory(path, g.Save)))
+        if (config.Games.Append(game).Any(g => SavePathPolicy.ContainsDirectory(path, g.Save) ||
+                SavePathPolicy.ContainsDirectory(g.Save, path)))
             throw new IOException(Localization.T("Hist.ContainsSave"));
         FileUtil.DeleteDirectorySafe(path);
     }

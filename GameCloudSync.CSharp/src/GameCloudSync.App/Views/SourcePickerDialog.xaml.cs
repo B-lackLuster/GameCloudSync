@@ -32,7 +32,11 @@ public partial class SourcePickerDialog : Window
     {
         var button = (System.Windows.Controls.Button)sender;
         Result = (string)button.Content;
-        SelectedIndex = Options.IndexOf(Result);
+        // Two snapshots can have the same displayed time and size. Use the clicked row, not the caption.
+        var row = System.Windows.Controls.ItemsControl.ContainerFromElement(ChoiceList, button);
+        if (row == null) return;
+        SelectedIndex = ChoiceList.ItemContainerGenerator.IndexFromContainer(row);
+        if (SelectedIndex < 0) return;
         DialogResult = true;
     }
 

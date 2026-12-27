@@ -160,6 +160,7 @@ public sealed class ConfigStore
 
     private static void EnsureDefaults(AppConfig config)
     {
+        config.CloudRoot ??= "";
         config.Language = string.IsNullOrEmpty(config.Language) ? Localization.Chinese : config.Language;
         config.WebDavUrl ??= "";
         config.WebDavUsername ??= "";

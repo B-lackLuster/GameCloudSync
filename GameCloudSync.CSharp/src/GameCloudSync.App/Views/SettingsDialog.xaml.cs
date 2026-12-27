@@ -238,8 +238,8 @@ public partial class SettingsDialog : Window
     private bool CheckNewCloudRoot(string cloudRoot)
     {
         var conflicts = _vm.Config.Games
-            .Where(g => g.HasMethod(Constants.MethodOneDrive)
-                        && SavePathPolicy.Validate(g.Save, g.Name, cloudRoot) == SavePathError.ContainsBackupFolder)
+            .Where(g => SavePathPolicy.OverlapProblem(g.Save, g.Name, cloudRoot,
+                _vm.Config.Games.Where(other => other != g)) != null)
             .Select(g => g.Name)
             .ToList();
         if (conflicts.Count > 0)

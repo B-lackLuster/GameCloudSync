@@ -16,7 +16,7 @@
                    Foreground="{StaticResource TextBrush}" Margin="0,0,0,14" TextWrapping="Wrap" />
 
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-            <ItemsControl ItemsSource="{Binding Options}">
+            <ItemsControl x:Name="ChoiceList" ItemsSource="{Binding Options}">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate>
                         <Button Content="{Binding}" Style="{StaticResource SecondaryButton}"

@@ -37,6 +37,8 @@ public sealed partial class BackupService
         var pathError = SavePathPolicy.Validate(game.Save, game.Name, oneDrive ? config.CloudRoot : "");
         if (pathError != SavePathError.None)
             throw new InvalidOperationException(SavePathPolicy.Describe(pathError));
+        if (SavePathPolicy.OverlapProblem(game, config) is { } overlap)
+            throw new InvalidOperationException(overlap);
         var fingerprint = FileUtil.SaveFingerprint(game.Save);
         var local = FileUtil.GetLatestMTime(game.Save);
         var baseline = _baselines?.Get(game.Name) ?? 0;

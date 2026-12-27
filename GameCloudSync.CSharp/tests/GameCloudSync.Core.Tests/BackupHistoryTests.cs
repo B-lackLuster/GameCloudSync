@@ -110,6 +110,25 @@ public sealed class BackupHistoryTests : IDisposable
     }
 
     [Fact]
+    public async Task BackupInsideAnotherSave_IsNeverDeleted()
+    {
+        _config.Games.Add(new() { Name = "other", Save = _config.CloudRoot });
+        await Assert.ThrowsAsync<IOException>(() => _service.DeleteBackupAsync(_game, Version, _config, "", false));
+        Assert.Equal("cloud", File.ReadAllText(Path.Combine(BackupDir, "slot")));
+    }
+
+    [Fact]
+    public async Task ExportIntoAnotherGamesBackup_IsBlocked()
+    {
+        _config.Games.Add(new() { Name = "other", Save = Path.Combine(_root, "profile") });
+        var other = Directory.CreateDirectory(Path.Combine(_config.CloudRoot, "other", Version));
+        await Assert.ThrowsAsync<IOException>(() =>
+            _service.ExportBackupAsync(_game, Version, _config, "", true, other.FullName));
+        Assert.Empty(other.GetFileSystemInfos());
+        Assert.Empty(_dav.Requests);
+    }
+
+    [Fact]
     public async Task BackupContainingAnotherSave_IsNeverDeleted()
     {
         _config.Games.Add(new GameConfig { Name = "other", Save = Path.Combine(BackupDir, "nested") });

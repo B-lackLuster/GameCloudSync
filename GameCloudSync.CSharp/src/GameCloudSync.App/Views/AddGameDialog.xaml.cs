@@ -120,9 +120,9 @@ public partial class AddGameDialog : Window
             SaveBox.SelectAll();
             return;
         }
-        if (SavePathPolicy.FindOverlappingGame(save, _config.Games) is { } existing)
+        if (SavePathPolicy.OverlapProblem(save, name, _config.CloudRoot, _config.Games) is { } overlap)
         {
-            MessageBox.Show(this, Localization.T("FindSave.OverlapAdd", existing.Name), Localization.T("Common.Error"),
+            MessageBox.Show(this, overlap, Localization.T("Common.Error"),
                 MessageBoxButton.OK, MessageBoxImage.Warning);
             SaveBox.Focus();
             return;

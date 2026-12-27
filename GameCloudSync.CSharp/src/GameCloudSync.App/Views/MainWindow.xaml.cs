@@ -587,7 +587,7 @@ public partial class MainWindow : Window
             return;
         }
         var picker = new SourcePickerDialog(
-            snapshots.Select(s => $"{s.Created:yyyy-MM-dd HH:mm:ss}  ·  {FileUtil.FormatSize(s.SizeBytes)}").ToList(),
+            snapshots.Select(s => $"{s.Created:yyyy-MM-dd HH:mm:ss.fff}  ·  {FileUtil.FormatSize(s.SizeBytes)}").ToList(),
             Localization.T("Snap.Prompt", item.Name, Constants.MaxRestoreSnapshots))
         {
             Owner = this
@@ -596,7 +596,8 @@ public partial class MainWindow : Window
             return;
         var snapshot = snapshots[picker.SelectedIndex];
         if (MessageBox.Show(this, Localization.T("Snap.Confirm", item.Name, $"{snapshot.Created:yyyy-MM-dd HH:mm:ss}"),
-                Localization.T("Msg.RestoreConfirmTitle"), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                Localization.T("Msg.RestoreConfirmTitle"), MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                MessageBoxResult.No) != MessageBoxResult.Yes)
             return;
         try
         {

@@ -525,6 +525,9 @@ public sealed class Localization : INotifyPropertyChanged
         ["SavePath.DriveRoot"] = "不能把整个磁盘当作存档目录，请选择游戏存放存档的具体文件夹。",
         ["SavePath.TooBroad"] = "这个文件夹范围太大（它是用户目录、文档、AppData、Program Files 等系统文件夹，或包含这些文件夹）。备份和恢复都是对整个文件夹操作，请选择游戏存放存档的具体子文件夹。",
         ["SavePath.ContainsBackups"] = "存档和该游戏的 OneDrive 备份目录不能相同或互相包含。请选择独立的存档文件夹。",
+        ["SavePath.OtherBackups"] = "与「{0}」的存档或备份位置重叠，请分别选择独立目录。",
+        ["SavePath.SnapshotOverlap"] = "存档和恢复前快照目录不能相同或互相包含。",
+        ["SavePath.Link"] = "存档中发现指向其他位置的链接，已停止操作。请选择实际目录：{0}",
 
         ["Log.WebDavRetry"] = "⚡ WebDAV {0} {1} 失败（{2}），第 {3}/{4} 次尝试后重试",
         ["Log.WebDavProbeFail"] = "☆ WebDAV 无法使用 ({0})：{1}",
@@ -1127,6 +1130,9 @@ public sealed class Localization : INotifyPropertyChanged
         ["SavePath.DriveRoot"] = "A whole drive can't be a save folder. Pick the specific folder where the game keeps its saves.",
         ["SavePath.TooBroad"] = "This folder is far too broad (it is, or contains, a system folder such as your user profile, Documents, AppData or Program Files). Backup and restore work on the whole folder, so pick the specific subfolder where the game keeps its saves.",
         ["SavePath.ContainsBackups"] = "The save folder and this game's OneDrive backup folder must be separate. Neither can contain the other.",
+        ["SavePath.OtherBackups"] = "This overlaps a save or backup location for “{0}”. Choose separate folders.",
+        ["SavePath.SnapshotOverlap"] = "The save and snapshot folders must be separate. Neither can contain the other.",
+        ["SavePath.Link"] = "A link points outside the normal save layout. Choose the actual folder: {0}",
 
         ["Log.WebDavRetry"] = "⚡ WebDAV {0} {1} failed ({2}); retrying after attempt {3}/{4}",
         ["Log.WebDavProbeFail"] = "☆ WebDAV can't be used ({0}): {1}",

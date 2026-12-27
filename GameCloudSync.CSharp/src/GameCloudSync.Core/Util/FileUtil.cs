@@ -21,7 +21,7 @@ public static partial class FileUtil
         {
             await prepare(staging);
             ct.ThrowIfCancellationRequested();
-            if (!Directory.EnumerateFiles(staging, "*", SearchOption.AllDirectories).Any())
+            if (!EnumerateTree(staging).OfType<FileInfo>().Any())
                 throw new InvalidDataException(Localization.T("Err.RestoreEmpty"));
             EnsureUnchanged(target, expectedSave);
             ct.ThrowIfCancellationRequested();
@@ -64,11 +64,11 @@ public static partial class FileUtil
             return 0;
         try
         {
-            foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
+            foreach (var file in EnumerateTree(folder).OfType<FileInfo>())
             {
                 try
                 {
-                    var mtime = new DateTimeOffset(File.GetLastWriteTimeUtc(file)).ToUnixTimeSeconds();
+                    var mtime = new DateTimeOffset(file.LastWriteTimeUtc).ToUnixTimeSeconds();
                     if (mtime > latest)
                         latest = mtime;
                 }
@@ -96,11 +96,11 @@ public static partial class FileUtil
             return 0;
         try
         {
-            foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
+            foreach (var file in EnumerateTree(folder).OfType<FileInfo>())
             {
                 try
                 {
-                    total += new FileInfo(file).Length;
+                    total += file.Length;
                 }
                 catch
                 {
@@ -126,15 +126,17 @@ public static partial class FileUtil
 
     public static async Task CopyDirectoryAsync(string sourceDir, string destDir, CancellationToken ct = default)
     {
+        if (SavePathPolicy.ContainsDirectory(sourceDir, destDir) || SavePathPolicy.ContainsDirectory(destDir, sourceDir))
+            throw new IOException(Localization.T("Hist.PickOutside"));
         Directory.CreateDirectory(destDir);
-        var source = new DirectoryInfo(sourceDir);
-        foreach (var dir in source.EnumerateDirectories("*", SearchOption.AllDirectories))
+        var files = new List<FileInfo>();
+        foreach (var entry in EnumerateTree(sourceDir))
         {
             ct.ThrowIfCancellationRequested();
-            Directory.CreateDirectory(Path.Combine(destDir, Path.GetRelativePath(sourceDir, dir.FullName)));
+            if (entry is FileInfo file) files.Add(file);
+            else Directory.CreateDirectory(Path.Combine(destDir, Path.GetRelativePath(sourceDir, entry.FullName)));
         }
 
-        var files = source.EnumerateFiles("*", SearchOption.AllDirectories).ToList();
         await Parallel.ForEachAsync(files, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct },
             async (file, token) =>
             {
@@ -153,6 +155,8 @@ public static partial class FileUtil
     public static async Task<bool> CopyDirectoryConsistentAsync(string sourceDir, string destDir,
         CancellationToken ct = default, int attempts = 3, TimeSpan? retryDelay = null)
     {
+        if (SavePathPolicy.ContainsDirectory(sourceDir, destDir) || SavePathPolicy.ContainsDirectory(destDir, sourceDir))
+            throw new IOException(Localization.T("Hist.PickOutside"));
         var delay = retryDelay ?? TimeSpan.FromSeconds(1);
         for (var attempt = 1; ; attempt++)
         {
@@ -179,17 +183,37 @@ public static partial class FileUtil
     /// <summary>Describes every file's relative path, size and write time; equal fingerprints mean nothing changed.</summary>
     public static string Fingerprint(string folder)
     {
-        var entries = new DirectoryInfo(folder).EnumerateFiles("*", SearchOption.AllDirectories)
+        var entries = EnumerateTree(folder).OfType<FileInfo>()
             .Select(f => $"{Path.GetRelativePath(folder, f.FullName)}|{f.Length}|{f.LastWriteTimeUtc.Ticks}")
             .Order(StringComparer.OrdinalIgnoreCase);
         return string.Join('\n', entries);
+    }
+
+    // Never follow a junction back into a parent or copy data through a link. OneDrive placeholders
+    // also carry the reparse attribute, but are not links and must still be copied.
+    private static IEnumerable<FileSystemInfo> EnumerateTree(string root)
+    {
+        var stack = new Stack<DirectoryInfo>();
+        stack.Push(new DirectoryInfo(root));
+        while (stack.TryPop(out var directory))
+        {
+            if (directory.LinkTarget != null)
+                throw new InvalidDataException(Localization.T("SavePath.Link", directory.FullName));
+            foreach (var entry in directory.EnumerateFileSystemInfos())
+            {
+                if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint) && entry.LinkTarget != null)
+                    throw new InvalidDataException(Localization.T("SavePath.Link", entry.FullName));
+                if (entry is DirectoryInfo child) stack.Push(child);
+                yield return entry;
+            }
+        }
     }
 
     public static bool HasAnyFile(string folder)
     {
         try
         {
-            return Directory.Exists(folder) && Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Any();
+            return Directory.Exists(folder) && EnumerateTree(folder).OfType<FileInfo>().Any();
         }
         catch
         {
@@ -224,11 +248,11 @@ public static partial class FileUtil
     {
         if (!Directory.Exists(path))
             return;
-        foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+        foreach (var file in EnumerateTree(path).OfType<FileInfo>())
         {
             try
             {
-                File.SetAttributes(file, FileAttributes.Normal);
+                if (file.IsReadOnly) file.IsReadOnly = false;
             }
             catch
             {
@@ -278,11 +302,11 @@ public static partial class FileUtil
         if (mtime <= 0 || !Directory.Exists(targetDir))
             return;
         var stamp = DateTimeOffset.FromUnixTimeSeconds(mtime).UtcDateTime;
-        foreach (var file in Directory.EnumerateFiles(targetDir, "*", SearchOption.AllDirectories))
+        foreach (var file in EnumerateTree(targetDir).OfType<FileInfo>())
         {
             try
             {
-                File.SetLastWriteTimeUtc(file, stamp);
+                file.LastWriteTimeUtc = stamp;
             }
             catch
             {

@@ -169,11 +169,9 @@ public sealed class MonitoringService : IDisposable
             {
                 if (_restoring.Contains(SaveKey(game))) continue;
                 // Watching (and later backing up or restoring) a folder far bigger than a save would be harmful.
-                var pathError = SavePathPolicy.Validate(game.Save, game.Name,
-                    game.HasMethod(Constants.MethodOneDrive) ? config.CloudRoot : "");
-                if (pathError != SavePathError.None)
+                if (LocationProblem(game, config) is { } problem)
                 {
-                    _log(Localization.T("Log.MonitorGameFail", game.Name, SavePathPolicy.Describe(pathError)));
+                    _log(Localization.T("Log.MonitorGameFail", game.Name, problem));
                     continue;
                 }
                 if (!Directory.Exists(game.Save))
@@ -262,9 +260,20 @@ public sealed class MonitoringService : IDisposable
         Start();
     }
 
+    private static string? LocationProblem(GameConfig game, AppConfig config)
+    {
+        var nameError = GameNames.Validate(game.Name, Array.Empty<GameConfig>());
+        if (nameError != GameNameError.None) return GameNames.Describe(nameError, game.Name);
+        var error = SavePathPolicy.Validate(game.Save, game.Name, config.CloudRoot);
+        return error == SavePathError.None ? SavePathPolicy.OverlapProblem(game, config) : SavePathPolicy.Describe(error);
+    }
+
     /// <summary>Wait for this game's in-flight upload and detach only its watcher until the folder is replaced.</summary>
     public async Task DuringRestoreAsync(GameConfig game, Func<Task> restore, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
+        if (LocationProblem(game, _getConfig()) is { } problem)
+            throw new InvalidOperationException(problem);
         var key = SaveKey(game);
         GameWatcher? detached;
         Task outstanding;
@@ -326,9 +335,7 @@ public sealed class MonitoringService : IDisposable
                         var config = _getConfig();
                         var current = config.Games.FirstOrDefault(g => SaveKey(g) == key && !g.Paused &&
                             g.BackupMethods.Count > 0);
-                        if (current != null && Directory.Exists(current.Save) &&
-                            SavePathPolicy.Validate(current.Save, current.Name,
-                                current.HasMethod(Constants.MethodOneDrive) ? config.CloudRoot : "") == SavePathError.None)
+                        if (current != null && LocationProblem(current, config) == null && Directory.Exists(current.Save))
                         {
                             var live = new GameWatcher(current, _quietPeriod, _maxDelay, Enqueue, _log);
                             if (live.Start())
