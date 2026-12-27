@@ -163,6 +163,59 @@ public sealed class DesktopWorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task HistoryRollback_SurvivesRestartAndDoesNotReplaceEitherSideUntilManualUpload()
+    {
+        const string history = "save_20260101_101010";
+        var old = Directory.CreateDirectory(Path.Combine(Versions, history)).FullName;
+        Write(Path.Combine(old, "slot"), "chapter 1", Original - 100);
+        Directory.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-1));
+        Assert.True(await _vm.RestoreFromHistoryAsync(_item, history, false));
+        Assert.Equal("chapter 1", File.ReadAllText(Slot));
+        var restarted = _server.CreateBackupService(Path.Combine(_root, "snapshots"), new SyncBaselineStore(_root));
+        var plan = await restarted.PlanSyncAsync(_item.Game, _vm.Config, "");
+        Assert.False(plan.CanRestoreInBatch);
+        Assert.Equal(SyncStatusKind.Conflict, _item.Status.Kind);
+        var prompts = 0;
+        _vm.ResolveConflict = _ => { prompts++; return Task.FromResult(ConflictChoice.UseCloud); };
+        await _vm.AutoSyncAllGamesAsync();
+        Assert.Equal(0, prompts);
+        Assert.Equal("chapter 1", File.ReadAllText(Slot));
+        Write(Slot, "chapter 2", Original + 500);
+        var automatic = await restarted.RunGuardedBackupAsync(_item.Game, _vm.Config, "", _ => { });
+        Assert.True(automatic.NeedsDecision);
+        Assert.Equal("theirs", File.ReadAllText(Remote));
+        Assert.Empty((await _vm.ForceBackupAsync([_item])).Failures);
+        Assert.Equal(SyncStatusKind.Synced, _item.Status.Kind);
+        Assert.Equal("theirs", File.ReadAllText(Remote));
+        Assert.Equal("chapter 2", File.ReadAllText(Slot));
+    }
+
+    [Fact]
+    public async Task UndoFromSnapshot_PreventsSilentRedownloadUntilManualDownload()
+    {
+        var source = Assert.Single(await _vm.CollectRestoreSourcesAsync(_item));
+        await _vm.RestoreFromSourceAsync(_item, source);
+        var snapshot = Assert.Single(_vm.BackupService.ListRestoreSnapshots(_item.Game));
+        await _vm.RestoreFromSnapshotAsync(_item, snapshot.Path);
+        await _vm.AutoSyncAllGamesAsync();
+        Assert.Equal("mine", File.ReadAllText(Slot));
+        Assert.False((await _vm.BackupService.PlanSyncAsync(_item.Game, _vm.Config, "")).CanRestoreInBatch);
+        await _vm.RestoreFromSourceAsync(_item, source);
+        Assert.Equal("theirs", File.ReadAllText(Slot));
+        Assert.Equal(SyncStatusKind.Synced, _item.Status.Kind);
+    }
+
+    [Fact]
+    public async Task FailedHistoryRestore_DoesNotDisableAutomaticSync()
+    {
+        _state.Set("game", Original + 100);
+        await Assert.ThrowsAsync<DirectoryNotFoundException>(() =>
+            _vm.RestoreFromHistoryAsync(_item, "save_missing", false));
+        await _vm.AutoSyncAllGamesAsync();
+        Assert.Equal("theirs", File.ReadAllText(Slot));
+    }
+
+    [Fact]
     public async Task HistoryDownload_PreservesEarlierExportAndSource()
     {
         var entries = await _vm.GetOneDriveHistoryAsync(_item, default);

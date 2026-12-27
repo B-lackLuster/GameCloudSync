@@ -514,8 +514,8 @@ public sealed class MainViewModel : ObservableObject
     /// <returns>False when the user cancelled before the save was replaced.</returns>
     public Task<bool> RestoreFromHistoryAsync(GameItemViewModel item, string backupName, bool webDav) =>
         RunRestoreAsync(item, ct => webDav
-            ? _backupService.RestoreFromWebDavAsync(item.Game, backupName, _config, _webDavPassword, AppendLog, ct)
-            : _backupService.RestoreFromOneDriveAsync(item.Game, backupName, _config, AppendLog, ct));
+            ? _backupService.RestoreFromWebDavAsync(item.Game, backupName, _config, _webDavPassword, AppendLog, ct, fromHistory: true)
+            : _backupService.RestoreFromOneDriveAsync(item.Game, backupName, _config, AppendLog, ct, fromHistory: true));
 
     /// <returns>False when the user cancelled before the save was replaced.</returns>
     public Task<bool> RestoreFromSnapshotAsync(GameItemViewModel item, string snapshotPath) =>
@@ -885,6 +885,11 @@ public sealed class MainViewModel : ObservableObject
     private async Task AutoSyncGameAsync(GameConfig game)
     {
         var plan = await _backupService.PlanSyncAsync(game, _config, _webDavPassword);
+        if (plan.NeedsManualSync)
+        {
+            AppendLog(Localization.T("Log.AutoSyncGameFailed", game.Name, plan.Status.Detail));
+            return;
+        }
         if (plan.LocalTime == 0)
             return; // No local progress yet: keep the existing opt-in download for a new PC.
         var action = plan.Status.Kind;

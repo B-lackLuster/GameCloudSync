@@ -9,10 +9,13 @@ public sealed record SyncPlan(SyncStatus Status, BackupSource? Source, long Loca
     string SavePath, string CloudRoot, string Server, string Username, string Methods)
 {
     public bool CloudVersionsDiffer { get; init; }
+    public bool NeedsManualSync { get; init; }
+    public string GameName { get; init; } = "";
     public bool CanRestoreInBatch => Source is not null &&
         Status.Kind is SyncStatusKind.CloudNew or SyncStatusKind.Synced;
 
     public bool SameVersionsAs(SyncPlan earlier) =>
+        GameName == earlier.GameName && NeedsManualSync == earlier.NeedsManualSync &&
         LocalFingerprint == earlier.LocalFingerprint && Baseline == earlier.Baseline &&
         LocalTime == earlier.LocalTime && CloudTime == earlier.CloudTime &&
         OneDriveVersion == earlier.OneDriveVersion && WebDavVersion == earlier.WebDavVersion &&
@@ -42,6 +45,10 @@ public sealed partial class BackupService
         var fingerprint = FileUtil.SaveFingerprint(game.Save);
         var local = FileUtil.GetLatestMTime(game.Save);
         var baseline = _baselines?.Get(game.Name) ?? 0;
+        if (_baselines?.NeedsManualSync(game.Name) == true)
+            return new SyncPlan(RollbackStatus(), null, local, 0, fingerprint, baseline, null, null,
+                location.Save, location.CloudRoot, location.WebDavUrl, location.WebDavUsername,
+                location.Methods) { NeedsManualSync = true, GameName = location.Name };
         BackupSource? od = null, wd = null;
         long odTime = 0, wdTime = 0;
         DateTime? last = null;
@@ -84,7 +91,7 @@ public sealed partial class BackupService
             : CompareVersions(game, local, odTime, wdTime, od != null, wd != null, last);
         return new SyncPlan(status, source, local, source == od ? odTime : wdTime, fingerprint, baseline,
             od?.Path, wd?.Path, location.Save, location.CloudRoot, location.WebDavUrl, location.WebDavUsername,
-            location.Methods) { CloudVersionsDiffer = od != null && wd != null &&
+            location.Methods) { GameName = location.Name, CloudVersionsDiffer = od != null && wd != null &&
                 Math.Abs(odTime - wdTime) > Constants.SyncThresholdSeconds };
     }
 
@@ -110,6 +117,12 @@ public sealed partial class BackupService
     {
         var allowed = new List<string>();
         var blocked = new BackupResult();
+        if (_baselines?.NeedsManualSync(game.Name) == true)
+        {
+            blocked.NeedsDecision = true;
+            blocked.Failures.Add(new BackupFailure("", Localization.T("Status.RollbackDetail")));
+            return blocked;
+        }
         var knownTimes = new List<long>();
         var previous = _baselines?.Pending.Get(game, config);
         foreach (var target in TargetsFor(game, config))
@@ -185,6 +198,9 @@ public sealed partial class BackupService
         result.Failures.AddRange(blocked.Failures);
         return result;
     }
+
+    private static SyncStatus RollbackStatus() => new(Localization.T("Status.Rollback"), SyncStatusKind.Conflict,
+        Detail: Localization.T("Status.RollbackDetail"));
 
     private SyncStatus CompareVersions(GameConfig game, long local, long odTime, long wdTime,
         bool hasOdVersion, bool hasWdVersion, DateTime? last)

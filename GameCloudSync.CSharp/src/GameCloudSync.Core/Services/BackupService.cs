@@ -360,14 +360,15 @@ public sealed partial class BackupService
         string backupName,
         AppConfig config,
         Action<string> log,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool fromHistory = false)
     {
         ValidateHistoryEntry(game, backupName, config, webDav: false);
         ValidateRestoreLocation(game, config);
         var backupPath = Path.Combine(config.CloudRoot, game.Name, backupName);
         await RestoreWithSnapshotAsync(game, config.CloudRoot, log,
-            staging => CopyRestoreSourceAsync(backupPath, staging, ct), ct);
-        RememberRestored(game);
+            staging => CopyRestoreSourceAsync(backupPath, staging, ct), ct, fromHistory);
+        RememberRestored(game, fromHistory);
         log(Localization.T("Log.RestoreOdDone", game.Name, backupName));
     }
 
@@ -377,7 +378,8 @@ public sealed partial class BackupService
         AppConfig config,
         string webDavPassword,
         Action<string> log,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool fromHistory = false)
     {
         ValidateHistoryEntry(game, backupName, config, webDav: true);
         ValidateRestoreLocation(game, config);
@@ -392,14 +394,17 @@ public sealed partial class BackupService
             if (count == 0)
                 throw new InvalidOperationException(Localization.T("Log.RestoreWdEmpty", remoteDir));
             FileUtil.ApplyBackupMTime(backupName, staging);
-        }, ct);
-        RememberRestored(game);
+        }, ct, fromHistory);
+        RememberRestored(game, fromHistory);
         log(Localization.T("Log.RestoreWdDone", count));
         log(Localization.T("Log.RestoreWdDoneFull", game.Name, backupName));
     }
 
-    // The save now is that backup (copies keep file times), so both sides are in sync again.
-    private void RememberRestored(GameConfig game) => RememberSynced(game, FileUtil.GetLatestMTime(game.Save));
+    private void RememberRestored(GameConfig game, bool fromHistory)
+    {
+        if (fromHistory) _baselines?.Pending.Clear(game.Name);
+        else RememberSynced(game, FileUtil.GetLatestMTime(game.Save));
+    }
 
     // ---------------- Pre-restore snapshots ----------------
 
@@ -434,7 +439,7 @@ public sealed partial class BackupService
             throw new InvalidDataException(Localization.T("Hist.InvalidName", Path.GetFileName(snapshotPath)));
         // The current save is snapshotted too, so undoing a restore can itself be undone.
         await RestoreWithSnapshotAsync(game, config?.CloudRoot ?? "", log,
-            staging => CopyRestoreSourceAsync(snapshotPath, staging, ct), ct);
+            staging => CopyRestoreSourceAsync(snapshotPath, staging, ct), ct, protectRollback: true);
         _baselines?.Pending.Clear(game.Name);
         log(Localization.T("Log.SnapshotRestored", game.Name, Path.GetFileName(snapshotPath)));
     }
@@ -448,7 +453,7 @@ public sealed partial class BackupService
     }
 
     private async Task RestoreWithSnapshotAsync(GameConfig game, string cloudRoot, Action<string> log,
-        Func<string, Task> prepare, CancellationToken ct)
+        Func<string, Task> prepare, CancellationToken ct, bool protectRollback)
     {
         // A restore replaces the whole folder, so refuse one that is far bigger than a game's save.
         var pathError = SavePathPolicy.Validate(game.Save, game.Name, cloudRoot);
@@ -460,12 +465,19 @@ public sealed partial class BackupService
         ct.ThrowIfCancellationRequested();
         var before = FileUtil.SaveFingerprint(game.Save);
         var snapshot = before.Length == 0 ? null : await CreateRestoreSnapshotAsync(game, before, ct);
+        Action? undoProtection = null;
         try
         {
-            await FileUtil.RestoreDirectoryAsync(game.Save, prepare, ct, before);
+            await FileUtil.RestoreDirectoryAsync(game.Save, async staging =>
+            {
+                await prepare(staging);
+                if (protectRollback)
+                    undoProtection = _baselines?.ProtectRollback(game.Name);
+            }, ct, before);
         }
         catch
         {
+            undoProtection?.Invoke();
             // A failed restore leaves the save in place, so its snapshot is redundant — unless
             // the save folder is gone, in which case the snapshot is the only copy left.
             if (snapshot is not null && Directory.Exists(game.Save))
@@ -738,6 +750,8 @@ public sealed partial class BackupService
             return Problem(Localization.T("Status.PathInvalid"), SavePathPolicy.Describe(pathError));
         if (SavePathPolicy.OverlapProblem(game, config) is { } overlap)
             return Problem(Localization.T("Status.PathInvalid"), overlap);
+        if (_baselines?.NeedsManualSync(game.Name) == true)
+            return RollbackStatus();
         if (hasOneDrive && !Directory.Exists(config.CloudRoot))
             return Problem(Localization.T("Status.OneDriveMissing"),
                 Localization.T("Err.OneDriveRootMissing", config.CloudRoot));

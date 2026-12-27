@@ -20,6 +20,8 @@ public sealed class SyncBaselineStore
 
     private readonly string _path;
     private readonly object _lock = new();
+    // Existing files store positive Unix timestamps. Older builds ignore non-positive entries.
+    private const long ManualChoice = -1;
     private Dictionary<string, long>? _entries;
 
     public SyncBaselineStore(string dataDir)
@@ -36,7 +38,41 @@ public sealed class SyncBaselineStore
     public long Get(string gameName)
     {
         lock (_lock)
-            return Entries().TryGetValue(gameName, out var mtime) ? mtime : 0;
+            return Entries().TryGetValue(gameName, out var mtime) && mtime > 0 ? mtime : 0;
+    }
+
+    public bool NeedsManualSync(string gameName)
+    {
+        lock (_lock)
+            return Entries().TryGetValue(gameName, out var value) && value == ManualChoice;
+    }
+
+    /// <summary>Persist the user's rollback before the local directory is switched, including across a crash.</summary>
+    internal Action ProtectRollback(string gameName)
+    {
+        lock (_lock)
+        {
+            var entries = Entries();
+            var prior = entries.GetValueOrDefault(gameName);
+            if (prior == ManualChoice) return () => { };
+            void Undo()
+            {
+                lock (_lock)
+                {
+                    if (entries.GetValueOrDefault(gameName) != ManualChoice) return;
+                    if (prior > 0) entries[gameName] = prior;
+                    else entries.Remove(gameName);
+                    Save(entries);
+                }
+            }
+            entries[gameName] = ManualChoice;
+            if (!Save(entries))
+            {
+                Undo();
+                throw new IOException(Localization.T("Err.RollbackState"));
+            }
+            return Undo;
+        }
     }
 
     public void Set(string gameName, long mtime)
@@ -91,7 +127,7 @@ public sealed class SyncBaselineStore
             var stored = JsonSerializer.Deserialize<Dictionary<string, long>>(File.ReadAllText(_path));
             foreach (var (name, mtime) in stored ?? new Dictionary<string, long>())
             {
-                if (mtime > 0)
+                if (mtime > 0 || mtime == ManualChoice)
                     result[name] = mtime;
             }
         }
@@ -102,17 +138,19 @@ public sealed class SyncBaselineStore
         return result;
     }
 
-    private void Save(Dictionary<string, long> entries)
+    private bool Save(Dictionary<string, long> entries)
     {
         try
         {
             var tmp = _path + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(entries, JsonOptions), new UTF8Encoding(false));
             File.Move(tmp, _path, overwrite: true);
+            return true;
         }
         catch
         {
             // Failing to remember a sync must never fail the backup or restore it follows.
+            return false;
         }
     }
 }

@@ -595,14 +595,16 @@ public partial class MainWindow : Window
         if (picker.ShowDialog() != true || picker.SelectedIndex < 0)
             return;
         var snapshot = snapshots[picker.SelectedIndex];
-        if (MessageBox.Show(this, Localization.T("Snap.Confirm", item.Name, $"{snapshot.Created:yyyy-MM-dd HH:mm:ss}"),
+        if (MessageBox.Show(this, Localization.T("Snap.Confirm", item.Name, $"{snapshot.Created:yyyy-MM-dd HH:mm:ss.fff}") +
+                "\n\n" + Localization.T("Status.RollbackHint"),
                 Localization.T("Msg.RestoreConfirmTitle"), MessageBoxButton.YesNo, MessageBoxImage.Warning,
                 MessageBoxResult.No) != MessageBoxResult.Yes)
             return;
         try
         {
             if (await _vm.RestoreFromSnapshotAsync(item, snapshot.Path))
-                MessageBox.Show(this, Localization.T("Snap.Done", item.Name), Localization.T("Common.Done"),
+                MessageBox.Show(this, Localization.T("Snap.Done", item.Name) + "\n\n" +
+                    Localization.T("Status.RollbackDetail"), Localization.T("Common.Done"),
                     MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception ex)

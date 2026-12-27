@@ -14,6 +14,12 @@
 
 Release 零警告零错误，Core 372 + App 15 = 387 项通过。产物 `build/round-3-transfer/GameCloudSync.exe`。服务器不提供长度或版本时，无法用缺失的属性判断内容是否完整。这一轮网络异常由模拟服务提供。
 
+## 3. 手动回退后保护进度
+
+用桌面命令复现了历史回退仍可被批量恢复覆盖，以及从快照撤销后启动时再次自动下载。现在从历史列表或快照回退时，替换前先在本机 `sync-state.json` 保存保护状态。回退失败撤销保护，写入失败不替换存档。成功后仅这款游戏等待人工选择。手动上传当前版本或从主窗口下载最新版本成功后恢复自动同步。旧版程序不识别这个状态。
+
+Release 零警告零错误，Core 375 + App 18 = 393 项通过。产物 `build/round-3-rollback/GameCloudSync.exe`。真实程序入口验证本机第 1 章和云端第 9 章在重启时各自保留，另一款游戏仍自动恢复和上传。补充了 WebDAV 回退、更名、删除、磁盘写入失败、失败回滚、手动解除保护测试。
+
 ## 复验命令
 
 在仓库根目录使用 PowerShell 7 和 .NET 9 SDK。运行入口验证前需要没有其他 GameCloudSync 实例，脚本会自行检查。每次新建独立目录，结束时仅停止本次副本，保留测试记录。
@@ -21,8 +27,8 @@ Release 零警告零错误，Core 372 + App 15 = 387 项通过。产物 `build/r
 ```powershell
 dotnet build GameCloudSync.CSharp/GameCloudSync.sln -c Release
 dotnet test GameCloudSync.CSharp/GameCloudSync.sln -c Release --no-build
-dotnet publish GameCloudSync.CSharp/src/GameCloudSync.App -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o build/round-3-paths
-./scripts/test-portable.ps1 -Executable ./build/round-3-paths/GameCloudSync.exe
+dotnet publish GameCloudSync.CSharp/src/GameCloudSync.App -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o build/round-3-rollback
+./scripts/test-portable.ps1 -Executable ./build/round-3-rollback/GameCloudSync.exe
 ```
 
 ## 后续与验证范围

@@ -152,6 +152,54 @@ public sealed class RestoreSnapshotTests : IDisposable
     }
 
     [Fact]
+    public async Task RollbackStateUnavailable_RefusesBeforeReplacingOriginal()
+    {
+        var unavailable = new SyncBaselineStore(Path.Combine(_root, "missing-state-dir"));
+        var service = new BackupService(snapshotRoot: Path.Combine(_root, "snapshots"), baselines: unavailable);
+        File.WriteAllText(Path.Combine(_save, "slot.sav"), "mine");
+        await Assert.ThrowsAsync<IOException>(() =>
+            service.RestoreFromOneDriveAsync(_game, "save_20260101_120000", _config, _ => { }, fromHistory: true));
+        Assert.Equal("mine", LocalSave());
+        Assert.False(unavailable.NeedsManualSync(_game.Name));
+        Assert.Empty(service.ListRestoreSnapshots(_game));
+    }
+
+    [Fact]
+    public async Task FailedRollback_RestoresPreviousSyncStateOnDisk()
+    {
+        var state = new SyncBaselineStore(_root);
+        state.Set(_game.Name, 1234);
+        var service = new BackupService(snapshotRoot: Path.Combine(_root, "snapshots"), baselines: state);
+        Directory.CreateDirectory(Path.Combine(_config.CloudRoot, "game", "save_empty"));
+        File.WriteAllText(Path.Combine(_save, "slot.sav"), "mine");
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            service.RestoreFromOneDriveAsync(_game, "save_empty", _config, _ => { }, fromHistory: true));
+        Assert.Equal(1234, new SyncBaselineStore(_root).Get(_game.Name));
+        Assert.Equal("mine", LocalSave());
+        Assert.Empty(service.ListRestoreSnapshots(_game));
+    }
+
+    [Fact]
+    public async Task WebDavRollback_ProtectionFollowsRenameAndIsClearedOnRemoval()
+    {
+        var state = new SyncBaselineStore(_root);
+        var server = new FakeWebDavServer();
+        server.Respond = req => Task.FromResult<HttpResponseMessage?>(req.Method.Method == "PROPFIND"
+            ? FakeWebDavServer.Listing("/dav/game/save_test/slot.sav")
+            : new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("older") });
+        var service = server.CreateBackupService(Path.Combine(_root, "snapshots"), state);
+        _config.WebDavUrl = server.Url;
+        await service.RestoreFromWebDavAsync(_game, "save_test", _config, "", _ => { }, fromHistory: true);
+        Assert.Equal("older", LocalSave());
+        Assert.True(new SyncBaselineStore(_root).NeedsManualSync(_game.Name));
+        state.Rename("game", "other");
+        Assert.False(state.NeedsManualSync("game"));
+        Assert.True(new SyncBaselineStore(_root).NeedsManualSync("OTHER"));
+        state.Remove("other");
+        Assert.False(new SyncBaselineStore(_root).NeedsManualSync("other"));
+    }
+
+    [Fact]
     public async Task Restore_KeepsOverwrittenLocalSave_AndItCanBeRestoredBack()
     {
         await File.WriteAllTextAsync(Path.Combine(_save, "slot.sav"), "local progress");

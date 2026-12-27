@@ -446,6 +446,8 @@ public sealed class MonitoringService : IDisposable
     private async Task<bool> TryBackupIfChangedAsync(GameConfig game, string key)
     {
         var config = _getConfig();
+        if (_backupService.Baselines?.NeedsManualSync(game.Name) == true)
+            return false;
         var fingerprint = FileUtil.Fingerprint(game.Save);
         if (fingerprint.Length == 0) return false;
         var location = PendingBackupStore.Location(game, config);

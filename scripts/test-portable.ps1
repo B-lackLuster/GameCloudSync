@@ -19,7 +19,9 @@ $game = '样例游戏'
 $versions = Join-Path $cloud $game
 $remote = Join-Path $versions 'save_20261201_101010'
 $nested = Join-Path $dir 'other/profile'
-foreach ($folder in @($save, $remote, $nested)) {
+$rollback = Join-Path $dir 'rollback'
+$latest = Join-Path $cloud 'rollback/save_20261201_102020'
+foreach ($folder in @($save, $remote, $nested, $rollback, $latest)) {
     New-Item -ItemType Directory -Path $folder | Out-Null
 }
 $localSlot = Join-Path $save 'slot'
@@ -31,6 +33,9 @@ $before = [DateTimeOffset]::UtcNow.AddHours(-2)
 [IO.File]::WriteAllText($remoteSlot, 'remote')
 [IO.File]::SetLastWriteTimeUtc($remoteSlot, $before.AddHours(1).UtcDateTime)
 [IO.File]::WriteAllText($nestedSlot, 'keep')
+[IO.File]::WriteAllText("$rollback/slot", 'chapter 1')
+[IO.File]::SetLastWriteTimeUtc("$rollback/slot", $before.UtcDateTime)
+[IO.File]::WriteAllText("$latest/slot", 'chapter 9')
 @{
     language = 'zh-CN'
     cloud_root = $cloud
@@ -43,9 +48,10 @@ $before = [DateTimeOffset]::UtcNow.AddHours(-2)
         @{ name = $game; save = $save; max_backups = 1; backup_methods = @('onedrive') }
         @{ name = 'outer'; save = (Split-Path -Parent $nested) }
         @{ name = 'inner'; save = $nested; paused = $true }
+        @{ name = 'rollback'; save = $rollback }
     )
 } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$dir/config.json" -Encoding utf8
-@{ $game = $before.ToUnixTimeSeconds() } | ConvertTo-Json | Set-Content -LiteralPath "$dir/sync-state.json" -Encoding utf8
+@{ $game = $before.ToUnixTimeSeconds(); rollback = -1 } | ConvertTo-Json | Set-Content -LiteralPath "$dir/sync-state.json" -Encoding utf8
 function Wait-TestState([scriptblock]$Check, [string]$Label) {
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
     do {
@@ -73,6 +79,12 @@ try {
         throw 'Nested save protection failed'
     }
     Write-Output 'PASS nested save blocked'
+    if ([IO.File]::ReadAllText("$rollback/slot") -ne 'chapter 1' -or
+        [IO.File]::ReadAllText("$latest/slot") -ne 'chapter 9' -or
+        (Get-Content -LiteralPath "$dir/sync-state.json" -Raw | ConvertFrom-Json).rollback -ne -1) {
+        throw 'The rollback was not preserved'
+    }
+    Write-Output 'PASS rollback survives startup'
 } finally {
     if (!$proc.HasExited -and $proc.Path -eq $copy) {
         $proc.Kill()

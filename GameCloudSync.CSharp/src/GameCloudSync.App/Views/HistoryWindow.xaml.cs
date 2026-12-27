@@ -140,7 +140,7 @@ public partial class HistoryWindow : Window, INotifyPropertyChanged
             ? new BackupSource($"WebDAV · {item.Name}", Constants.MethodWebDav, item.Name)
             : new BackupSource($"OneDrive · {item.Name}", Constants.MethodOneDrive,
                 Path.Combine(_vm.Config.CloudRoot, _game.Game.Name, item.Name));
-        if (MessageBox.Show(this, _vm.RestoreConfirmMessage(_game, source), Localization.T("Msg.RestoreConfirmTitle"),
+        if (MessageBox.Show(this, _vm.RestoreConfirmMessage(_game, source) + "\n\n" + Localization.T("Status.RollbackHint"), Localization.T("Msg.RestoreConfirmTitle"),
                 MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
         {
             return;
@@ -150,7 +150,8 @@ public partial class HistoryWindow : Window, INotifyPropertyChanged
             if (!LocationIsCurrent() || !_vm.CanAct || !await _vm.RestoreFromHistoryAsync(_game, item.Name, webDav) ||
                 _lifetime.IsCancellationRequested)
                 return;
-            MessageBox.Show(this, Localization.T("Hist.RestoreSuccess", _game.Name, item.Name), Localization.T("Common.Success"),
+            MessageBox.Show(this, Localization.T("Hist.RestoreSuccess", _game.Name, item.Name) + "\n\n" +
+                Localization.T("Status.RollbackDetail"), Localization.T("Common.Success"),
                 MessageBoxButton.OK, MessageBoxImage.Information);
             Close();
         }
