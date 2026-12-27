@@ -74,12 +74,15 @@ public sealed partial class BackupService
         string webDavPassword,
         Action<string> log,
         IReadOnlyCollection<string>? onlyTargets = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool rememberSync = true,
+        bool preservePrevious = false)
     {
         var result = new BackupResult();
         var targets = TargetsFor(game, config).Where(t => onlyTargets is null || onlyTargets.Contains(t)).ToList();
         if (targets.Count == 0)
             return result;
+        var limit = preservePrevious && game.MaxBackups == 1 ? 2 : game.MaxBackups;
         var timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
         var toOneDrive = targets.Contains(Constants.TargetOneDrive);
         var toWebDav = targets.Contains(Constants.TargetWebDav);
@@ -92,6 +95,12 @@ public sealed partial class BackupService
         // A problem with the save itself stops every target at once.
         void FailAll(string message) => Fail(string.Join(", ", targets), message);
 
+        var nameError = GameNames.Validate(game.Name, Array.Empty<GameConfig>());
+        if (nameError != GameNameError.None)
+        {
+            FailAll(GameNames.Describe(nameError, game.Name));
+            return result;
+        }
         var pathError = SavePathPolicy.Validate(game.Save, game.Name, toOneDrive ? config.CloudRoot : "");
         if (pathError != SavePathError.None)
         {
@@ -156,7 +165,7 @@ public sealed partial class BackupService
                 {
                     try
                     {
-                        await CleanupOneDriveBackupsAsync(game.Name, config.CloudRoot, game.MaxBackups, ct);
+                        await CleanupOneDriveBackupsAsync(game.Name, config.CloudRoot, limit, ct);
                     }
                     catch (Exception ex) when (!IsCancelled(ex, ct))
                     {
@@ -185,7 +194,7 @@ public sealed partial class BackupService
                     {
                         try
                         {
-                            await CleanupWebDavBackupsAsync(wc, game.Name, game.MaxBackups, ct);
+                            await CleanupWebDavBackupsAsync(wc, game.Name, limit, ct);
                         }
                         catch (Exception ex) when (!IsCancelled(ex, ct))
                         {
@@ -209,7 +218,8 @@ public sealed partial class BackupService
 
         if (result.Succeeded.Count > 0)
         {
-            RememberSynced(game, publishedMTime);
+            if (rememberSync && !result.HasFailures)
+                RememberSynced(game, publishedMTime);
             log(Localization.T("Log.BackupSucceeded", game.Name, string.Join(", ", result.Succeeded)));
         }
         return result;
@@ -556,12 +566,8 @@ public sealed partial class BackupService
         {
             return Task.FromResult(result);
         }
-        result.Sort((a, b) =>
-        {
-            var ma = SafeDirMTime(Path.Combine(gameCloudDir, a));
-            var mb = SafeDirMTime(Path.Combine(gameCloudDir, b));
-            return mb.CompareTo(ma);
-        });
+        result = result.OrderByDescending(n => SafeDirMTime(Path.Combine(gameCloudDir, n)))
+            .ThenByDescending(n => n, StringComparer.Ordinal).ToList();
         return Task.FromResult(result);
     }
 
@@ -679,6 +685,7 @@ public sealed partial class BackupService
         var localTime = FileUtil.GetLatestMTime(game.Save);
         DateTime? lastBackup = null;
         long odCloudTime = 0;
+        var hasOdVersion = false;
         if (hasOneDrive)
         {
             List<string> odNames;
@@ -693,13 +700,14 @@ public sealed partial class BackupService
             if (odNames.Count > 0)
             {
                 var latestDir = Path.Combine(config.CloudRoot, game.Name, odNames[0]);
+                hasOdVersion = true;
                 odCloudTime = FileUtil.GetLatestMTime(latestDir);
                 lastBackup = Newer(lastBackup, BackupTimeOf(odNames[0]));
             }
         }
 
         long wdBackupMTime = 0;
-        long wdDirTs = 0;
+        var hasWdVersion = false;
         if (hasWebDav && checkWebDav)
         {
             List<BackupEntry> wdBackups;
@@ -714,47 +722,14 @@ public sealed partial class BackupService
             if (wdBackups.Count > 0)
             {
                 lastBackup = Newer(lastBackup, BackupTimeOf(wdBackups[0].Name));
-                var (ts, bkMtime) = BackupName.Parse(wdBackups[0].Name);
-                var dt = BackupName.ToDateTime(ts);
-                if (bkMtime > 0)
-                {
-                    wdBackupMTime = bkMtime;
-                }
-                else if (dt is not null)
-                {
-                    wdDirTs = new DateTimeOffset(DateTime.SpecifyKind(dt.Value, DateTimeKind.Local)).ToUnixTimeSeconds();
-                }
+                wdBackupMTime = BackupName.Parse(wdBackups[0].Name).MTime;
+                hasWdVersion = true;
             }
         }
 
-        if (hasWebDav && !checkWebDav && odCloudTime == 0)
+        if (hasWebDav && !checkWebDav)
             return new SyncStatus(Localization.T("Status.WebDavUnchecked"), SyncStatusKind.Unknown, lastBackup);
-
-        long cloudTime;
-        if (odCloudTime > 0)
-            cloudTime = odCloudTime;
-        else if (wdBackupMTime > 0)
-            cloudTime = wdBackupMTime;
-        else
-            cloudTime = wdDirTs;
-
-        if (localTime == 0 && cloudTime == 0)
-            return new SyncStatus(Localization.T("Status.NoSaves"), SyncStatusKind.NoSaves, lastBackup);
-        if (cloudTime == 0)
-            return new SyncStatus(Localization.T("Status.WaitingFirst"), SyncStatusKind.LocalNew, lastBackup);
-        if (localTime == 0)
-            return new SyncStatus(Localization.T("Status.LocalEmpty"), SyncStatusKind.CloudNew, lastBackup);
-        // Only a real save time can tell that the cloud changed; the time a backup was uploaded can't.
-        var cloudSaveTime = odCloudTime > 0 ? odCloudTime : wdBackupMTime;
-        if (cloudSaveTime > 0 && ChangedOnBothSides(game, localTime, cloudSaveTime))
-            return new SyncStatus(Localization.T("Status.Conflict"), SyncStatusKind.Conflict, lastBackup,
-                Localization.T("Status.ConflictDetail", RelativeTime.FormatUnix(_baselines!.Get(game.Name))));
-        if (localTime - cloudTime > Constants.SyncThresholdSeconds)
-            return new SyncStatus(Localization.T("Status.LocalNew"), SyncStatusKind.LocalNew, lastBackup);
-        if ((odCloudTime > 0 || wdBackupMTime > 0) &&
-            cloudTime - localTime > Constants.SyncThresholdSeconds)
-            return new SyncStatus(Localization.T("Status.CloudNew"), SyncStatusKind.CloudNew, lastBackup);
-        return new SyncStatus(Localization.T("Status.Synced"), SyncStatusKind.Synced, lastBackup);
+        return CompareVersions(game, localTime, odCloudTime, wdBackupMTime, hasOdVersion, hasWdVersion, lastBackup);
     }
 
     private static SyncStatus Problem(string text, string detail) =>
@@ -809,7 +784,7 @@ public sealed partial class BackupService
 
         if (game.HasMethod(Constants.MethodWebDav) && !string.IsNullOrEmpty(config.WebDavUrl))
         {
-            var backups = await ListWebDavBackupsAsync(game, config, webDavPassword, ct);
+            var backups = await ListWebDavBackupsOrThrowAsync(game, config, webDavPassword, ct);
             if (backups.Count > 0)
             {
                 wdBest = new BackupSource("WebDAV", Constants.MethodWebDav, backups[0].Name);
@@ -903,7 +878,7 @@ public sealed partial class BackupService
     {
         try
         {
-            return new DateTimeOffset(File.GetLastWriteTimeUtc(dir)).ToUnixTimeSeconds();
+            return Directory.GetLastWriteTimeUtc(dir).Ticks;
         }
         catch
         {

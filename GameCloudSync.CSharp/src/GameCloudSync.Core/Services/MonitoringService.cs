@@ -314,7 +314,7 @@ public sealed class MonitoringService : IDisposable
             ForgetFailure(key);
             return false;
         }
-        var result = await _backupService.RunBackupAsync(game, config, _getPassword(), _log, pending, _cts.Token);
+        var result = await _backupService.RunGuardedBackupAsync(game, config, _getPassword(), _log, pending, _cts.Token);
         lock (_lock)
         {
             foreach (var target in result.Succeeded)
@@ -339,7 +339,8 @@ public sealed class MonitoringService : IDisposable
             state.Failures++;
             state.Timer?.Dispose();
             state.Timer = null;
-            TimeSpan? retryIn = state.Failures <= _retryDelays.Count ? _retryDelays[state.Failures - 1] : null;
+            TimeSpan? retryIn = !result.NeedsDecision && state.Failures <= _retryDelays.Count
+                ? _retryDelays[state.Failures - 1] : null;
             if (retryIn is { } delay && !_cts.IsCancellationRequested)
                 state.Timer = new Timer(_ => OnRetryDue(key), null, delay, Timeout.InfiniteTimeSpan);
             return new BackupAttempt(game, result, isNew, retryIn);

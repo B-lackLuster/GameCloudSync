@@ -391,6 +391,15 @@ public partial class MainWindow : Window
         }
         try
         {
+            await _vm.RefreshGamesAsync();
+            var risk = ready.Where(item => item.Status.Kind is SyncStatusKind.CloudNew or SyncStatusKind.Conflict
+                or SyncStatusKind.Error or SyncStatusKind.Unknown or SyncStatusKind.Paused).ToList();
+            if (risk.Count > 0 && MessageBox.Show(this,
+                    Localization.T("Msg.UploadRisk", JoinNames(risk.Select(g => g.Name))),
+                    Localization.T("Common.Warning"), MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                    MessageBoxResult.No) != MessageBoxResult.Yes)
+                return;
+            if (!_vm.CanAct || ready.Any(g => !_vm.Games.Contains(g))) return;
             var (failures, _) = await _vm.ForceBackupAsync(ready);
             // Failures used to land in the log only, so an upload that did nothing looked like one that worked.
             if (failures.Count > 0)
@@ -462,16 +471,16 @@ public partial class MainWindow : Window
                 }
                 else
                 {
-                    source = await _vm.BackupService.FindLatestSourceAsync(
-                        item.Game, _vm.Config, _vm.WebDavPassword);
+                    source = sources.FirstOrDefault(s => s.Method == _vm.Config.DefaultDownloadSource) ?? sources[0];
                 }
                 if (source is null)
                     return;
 
                 var confirm = _vm.RestoreConfirmMessage(item, source);
                 if (MessageBox.Show(this, confirm, Localization.T("Msg.RestoreConfirmTitle"),
-                        MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                        MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
                     return;
+                if (!_vm.CanAct || !_vm.Games.Contains(item)) return;
                 await _vm.RestoreFromSourceAsync(item, source);
             }
         }
@@ -488,7 +497,8 @@ public partial class MainWindow : Window
     /// </summary>
     private async Task RestoreBatchAsync(List<GameItemViewModel> selected, string preference)
     {
-        var plan = new List<(GameItemViewModel Item, BackupSource Source)>();
+        var plan = new List<(GameItemViewModel Item, SyncPlan Plan)>();
+        var unsafeGames = new List<string>();
         var localNewer = new List<string>();
         var noBackup = new List<string>();
         try
@@ -498,21 +508,26 @@ public partial class MainWindow : Window
                 foreach (var item in selected)
                 {
                     ct.ThrowIfCancellationRequested();
-                    var source = await _vm.BackupService.FindLatestSourceAsync(
-                        item.Game, _vm.Config, _vm.WebDavPassword, preference, ct);
-                    if (source is null)
+                    try
                     {
-                        noBackup.Add(item.Name);
-                        _vm.AppendLog(Localization.T("Msg.SkipNoBackupLog", item.Name));
+                        var check = await Task.Run(() => _vm.BackupService.PlanSyncAsync(
+                            item.Game, _vm.Config, _vm.WebDavPassword, preference, ct), ct);
+                        if (check.Source == null)
+                        {
+                            noBackup.Add(item.Name);
+                            _vm.AppendLog(Localization.T("Msg.SkipNoBackupLog", item.Name));
+                        }
+                        else if (check.Status.Kind == SyncStatusKind.LocalNew)
+                            localNewer.Add(item.Name);
+                        else if (!check.CanRestoreInBatch)
+                            unsafeGames.Add(item.Name);
+                        else
+                            plan.Add((item, check));
                     }
-                    else if (FileUtil.GetLatestMTime(item.Game.Save) - BackupService.GetBackupMTime(source)
-                             > Constants.SyncThresholdSeconds)
+                    catch (Exception ex) when (!ct.IsCancellationRequested)
                     {
-                        localNewer.Add(item.Name);
-                    }
-                    else
-                    {
-                        plan.Add((item, source));
+                        unsafeGames.Add(item.Name);
+                        _vm.AppendLog(Localization.T("Msg.RestoreFailed", $"{item.Name}: {WebDavClient.DescribeException(ex)}"));
                     }
                 }
             });
@@ -524,6 +539,7 @@ public partial class MainWindow : Window
         }
 
         var skipped = (localNewer.Count > 0 ? Localization.T("Msg.BatchSkipLocalNewer", JoinNames(localNewer)) : "")
+                      + (unsafeGames.Count > 0 ? Localization.T("Msg.BatchUnsafe", JoinNames(unsafeGames)) : "")
                       + (noBackup.Count > 0 ? Localization.T("Msg.BatchSkipNoBackup", JoinNames(noBackup)) : "");
         if (plan.Count == 0)
         {
@@ -534,7 +550,7 @@ public partial class MainWindow : Window
         var confirm = Localization.T("Msg.BatchDownloadConfirm", plan.Count, JoinNames(plan.Select(p => p.Item.Name)))
                       + skipped + Localization.T("Msg.BatchContinue");
         if (MessageBox.Show(this, confirm, Localization.T("Msg.BatchDownloadTitle"),
-                MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
             return;
 
         var (restored, failed, cancelled) = await _vm.RestoreManyAsync(plan);

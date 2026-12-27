@@ -11,7 +11,6 @@ public partial class SourcePickerDialog : Window
     public SourcePickerDialog(List<string>? options, string? prompt = null, string? title = null, string? cancelText = null)
     {
         InitializeComponent();
-        DataContext = this;
         Options = options ??
                   new List<string> { Localization.T("Pick.OneDriveFirst"), Localization.T("Pick.WebDavFirst") };
         PromptText = prompt ?? (options is null
@@ -19,6 +18,7 @@ public partial class SourcePickerDialog : Window
             : Localization.T("Pick.SinglePrompt"));
         TitleText = title ?? Localization.T("Pick.Title");
         CancelText = cancelText ?? Localization.T("Common.Cancel");
+        DataContext = this;
     }
 
     public List<string> Options { get; }

@@ -10,6 +10,7 @@ public sealed class BackupResult
     public List<BackupFailure> Failures { get; } = new();
 
     public bool HasFailures => Failures.Count > 0;
+    public bool NeedsDecision { get; internal set; }
 
     public string FailureSummary =>
         string.Join("; ", Failures.Select(f => f.Target.Length > 0 ? $"{f.Target}: {f.Message}" : f.Message));

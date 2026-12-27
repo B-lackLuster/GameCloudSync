@@ -84,6 +84,51 @@ public sealed class MonitoringRetryTests : IDisposable
         File.WriteAllTextAsync(Path.Combine(_save, "slot.sav"), content);
 
     [Fact]
+    public async Task ConflictDuringRetry_DoesNotPublishOrScheduleMoreAttempts()
+    {
+        var online = false;
+        var server = new FakeWebDavServer
+        {
+            Respond = req => Task.FromResult<HttpResponseMessage?>(req.Method.Method != "PROPFIND" ? null :
+                !Volatile.Read(ref online) ? new HttpResponseMessage(HttpStatusCode.InternalServerError)
+                : FakeWebDavServer.Listing("/dav/game/save_20260101_120000_mtime1750000000/"))
+        };
+        var store = new SyncBaselineStore(_root);
+        store.Set("game", 1700000000);
+        StartMonitor(server.CreateBackupService(baselines: store), Config(["webdav"], server.Url), Quick, Quick);
+        await SaveGameAsync();
+        await WaitUntilAsync(() => !_attempts.IsEmpty);
+        Assert.Equal(Quick, _attempts.First().RetryIn);
+        Volatile.Write(ref online, true);
+        await WaitUntilAsync(() => _attempts.Any(a => a.Result.NeedsDecision));
+        Assert.Null(_attempts.Last().RetryIn);
+        Assert.All(server.Requests, r => Assert.Equal("PROPFIND", r.Method));
+        Assert.Equal(1700000000, store.Get("game"));
+    }
+
+    [Fact]
+    public async Task LocalChangeAfterConflictWasSkipped_DoesNotPruneTheRemoteSave()
+    {
+        var config = Config(["onedrive"]);
+        config.Games[0].MaxBackups = 1;
+        var backup = Path.Combine(_cloud, "game", "save_20260101_120000");
+        Directory.CreateDirectory(backup);
+        var remote = Path.Combine(backup, "slot.sav");
+        File.WriteAllText(remote, "other PC");
+        File.SetLastWriteTimeUtc(remote, DateTime.UtcNow.AddHours(-1));
+        var state = new SyncBaselineStore(_root);
+        state.Set("game", DateTimeOffset.UtcNow.AddDays(-2).ToUnixTimeSeconds());
+        StartMonitor(new BackupService(baselines: state), config, Quick);
+        await SaveGameAsync("mine");
+        await WaitUntilAsync(() => !_attempts.IsEmpty);
+        var attempt = _attempts.First();
+        Assert.True(attempt.Result.NeedsDecision);
+        Assert.Null(attempt.RetryIn);
+        Assert.Equal("other PC", File.ReadAllText(remote));
+        Assert.Equal(1, OneDriveBackupCount());
+    }
+
+    [Fact]
     public async Task SuccessfulBackup_IsReportedWithoutFailure()
     {
         StartMonitor(new BackupService(), Config(["onedrive"]), Quick);

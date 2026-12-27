@@ -1,0 +1,211 @@
+using System.Net;
+using GameCloudSync.App.ViewModels;
+using GameCloudSync.Core;
+using GameCloudSync.Core.Models;
+using GameCloudSync.Core.Services;
+using GameCloudSync.Core.Tests;
+
+namespace GameCloudSync.App.Tests;
+
+/// <summary>Use the same commands as the WPF window, with temporary saves and no real accounts.</summary>
+public sealed class DesktopWorkflowTests : IDisposable
+{
+    private const string Backup = "save_20261101_120000";
+    private const long Original = 1_700_000_000;
+    private readonly string _root = Path.Combine(Path.GetTempPath(), $"gcs_desktop_{Guid.NewGuid():N}");
+    private readonly FakeWebDavServer _server = new();
+    private readonly SyncBaselineStore _state;
+    private readonly MainViewModel _vm;
+    private readonly GameItemViewModel _item;
+    private string Slot => Path.Combine(_root, "save", "slot");
+    private string Versions => Path.Combine(_root, "cloud", "game");
+    private string Remote => Path.Combine(Versions, Backup, "slot");
+
+    private sealed class InlineContext : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state) => d(state);
+    }
+
+    public DesktopWorkflowTests()
+    {
+        var config = new ConfigStore(_root);
+        _state = new SyncBaselineStore(_root);
+        Directory.CreateDirectory(Path.GetDirectoryName(Slot)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(Remote)!);
+        Write(Slot, "mine", Original + 100);
+        Write(Remote, "theirs", Original + 200);
+        _state.Set("game", Original);
+        config.Save(new AppConfig
+        {
+            CloudRoot = Path.Combine(_root, "cloud"), AutoCheckUpdates = false,
+            Games = [new GameConfig { Name = "game", Save = Path.GetDirectoryName(Slot)!, MaxBackups = 1 }]
+        });
+        var service = _server.CreateBackupService(Path.Combine(_root, "snapshots"), _state);
+        var monitor = new MonitoringService(service, config.Load, () => "", _ => { });
+        _vm = new MainViewModel(config, new SecretStore(_root), service, new CloudConfigService(),
+            monitor, new UpdateService(new Version(2, 4, 0)), new InlineContext());
+        _vm.Load();
+        _item = Assert.Single(_vm.Games);
+    }
+
+    private static void Write(string path, string value, long time)
+    {
+        File.WriteAllText(path, value);
+        File.SetLastWriteTimeUtc(path, DateTimeOffset.FromUnixTimeSeconds(time).UtcDateTime);
+    }
+
+    public void Dispose()
+    {
+        _vm.Monitoring.Dispose();
+        Directory.Delete(_root, true);
+    }
+
+    [Theory]
+    [InlineData(ConflictChoice.KeepLocal)]
+    [InlineData(ConflictChoice.UseCloud)]
+    [InlineData(ConflictChoice.Skip)]
+    public async Task StartupConflict_PreservesTheOtherVersionEvenWithRetentionOne(ConflictChoice choice)
+    {
+        Assert.Equal(1, _vm.Dashboard.ProblemCount);
+        SyncConflict? question = null;
+        _vm.ResolveConflict = conflict =>
+        {
+            question = conflict;
+            return Task.FromResult(choice);
+        };
+        await _vm.AutoSyncAllGamesAsync();
+        Assert.NotNull(question);
+        Assert.Equal(Original + 200, question.CloudMTime);
+        Assert.Equal(Original + 100, question.LocalMTime);
+        Assert.Equal("theirs", File.ReadAllText(Remote));
+        Assert.Equal(choice == ConflictChoice.UseCloud ? "theirs" : "mine", File.ReadAllText(Slot));
+        if (choice == ConflictChoice.KeepLocal)
+        {
+            Assert.Equal(2, Directory.GetDirectories(Versions).Length);
+            Assert.Equal(Original + 100, _state.Get("game"));
+            Assert.Equal("mine", File.ReadAllText(Path.Combine(Directory.GetDirectories(Versions)
+                .Single(p => Path.GetFileName(p) != Backup), "slot")));
+        }
+        else if (choice == ConflictChoice.UseCloud)
+        {
+            var snapshot = Assert.Single(_vm.BackupService.ListRestoreSnapshots(_item.Game));
+            Assert.Equal("mine", File.ReadAllText(Path.Combine(snapshot.Path, "slot")));
+            Assert.Equal(Original + 200, _state.Get("game"));
+        }
+        else
+        {
+            Assert.Equal(Original, _state.Get("game"));
+            Assert.Single(Directory.GetDirectories(Versions));
+            Assert.Empty(_vm.BackupService.ListRestoreSnapshots(_item.Game));
+        }
+    }
+
+    [Theory]
+    [InlineData(ConflictChoice.UseCloud)]
+    [InlineData(ConflictChoice.KeepLocal)]
+    public async Task SaveChangedDuringPrompt_NeitherSideIsReplaced(ConflictChoice choice)
+    {
+        _vm.ResolveConflict = _ =>
+        {
+            Write(Slot, "new progress", Original + 300);
+            return Task.FromResult(choice);
+        };
+        await _vm.AutoSyncAllGamesAsync();
+        Assert.Equal("new progress", File.ReadAllText(Slot));
+        Assert.Equal("theirs", File.ReadAllText(Remote));
+        Assert.Single(Directory.GetDirectories(Versions));
+        Assert.Equal(Original, _state.Get("game"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BatchRestore_RejectsConflictAndRechecksPendingChanges(bool conflict)
+    {
+        if (!conflict) _state.Set("game", Original + 100);
+        var plan = await _vm.BackupService.PlanSyncAsync(_item.Game, _vm.Config, "");
+        Assert.Equal(!conflict, plan.CanRestoreInBatch);
+        if (!conflict) Write(Slot, "after confirmation", Original + 150);
+        var result = await _vm.RestoreManyAsync([(_item, plan)]);
+        Assert.Equal(0, result.Restored);
+        Assert.Single(result.Failed);
+        Assert.Equal(conflict ? "mine" : "after confirmation", File.ReadAllText(Slot));
+        Assert.True(_vm.CanAct);
+    }
+
+    [Fact]
+    public async Task HistoryDownload_PreservesEarlierExportAndSource()
+    {
+        var entries = await _vm.GetOneDriveHistoryAsync(_item, default);
+        var name = Assert.Single(entries).Name;
+        var first = await _vm.DownloadBackupAsync(_item, name, false, _root, default);
+        File.WriteAllText(Path.Combine(first, "slot"), "edited export");
+        var second = await _vm.DownloadBackupAsync(_item, name, false, _root, default);
+        Assert.NotEqual(first, second);
+        Assert.Equal("edited export", File.ReadAllText(Path.Combine(first, "slot")));
+        Assert.Equal("theirs", File.ReadAllText(Path.Combine(second, "slot")));
+        Assert.Equal("theirs", File.ReadAllText(Remote));
+        Assert.Equal("mine", File.ReadAllText(Slot));
+    }
+
+    [Theory]
+    [InlineData(401)]
+    [InlineData(500)]
+    public async Task StartupAndManualLookup_UnreadableServerIsNotAnEmptyServer(int code)
+    {
+        _vm.Config.WebDavUrl = _server.Url;
+        _item.Game.BackupMethods = [Constants.MethodWebDav];
+        _server.Respond = _ => Task.FromResult<HttpResponseMessage?>(new HttpResponseMessage((HttpStatusCode)code));
+        await _vm.AutoSyncAllGamesAsync();
+        await Assert.ThrowsAsync<HttpRequestException>(() => _vm.CollectRestoreSourcesAsync(_item));
+        Assert.All(_server.Requests, request => Assert.Equal("PROPFIND", request.Method));
+        Assert.Equal(Original, _state.Get("game"));
+        Assert.Equal("mine", File.ReadAllText(Slot));
+        Assert.Equal(SyncStatusKind.Error, _item.Status.Kind);
+    }
+
+    [Fact]
+    public async Task NewGameWithExistingNewerCloudBackup_DoesNotOverwriteIt()
+    {
+        _state.Remove("game");
+        await _vm.BackupNewGameAsync(_item.Game);
+        Assert.True(_item.HasFailure);
+        Assert.Equal("theirs", File.ReadAllText(Remote));
+        Assert.Single(Directory.GetDirectories(Versions));
+        Assert.Equal(0, _state.Get("game"));
+    }
+
+    [Fact]
+    public async Task StartupLegacyWebDavVersion_NoSaveTimeMeansNoAutomaticWrite()
+    {
+        _vm.Config.WebDavUrl = _server.Url;
+        _item.Game.BackupMethods = [Constants.MethodWebDav];
+        _server.Respond = _ => Task.FromResult<HttpResponseMessage?>(
+            FakeWebDavServer.Listing($"/dav/game/{Backup}/"));
+        await _vm.AutoSyncAllGamesAsync();
+        Assert.All(_server.Requests, r => Assert.Equal("PROPFIND", r.Method));
+        Assert.Equal(SyncStatusKind.Error, _item.Status.Kind);
+        Assert.Equal("mine", File.ReadAllText(Slot));
+        Assert.Equal(Original, _state.Get("game"));
+    }
+
+    [Fact]
+    public async Task DifferentCloudVersions_RequireManualChoiceEvenWithPreferredSource()
+    {
+        _vm.Config.DefaultDownloadSource = Constants.MethodOneDrive;
+        _vm.Config.WebDavUrl = _server.Url;
+        _item.Game.BackupMethods.Add(Constants.MethodWebDav);
+        _server.Respond = _ => Task.FromResult<HttpResponseMessage?>(
+            FakeWebDavServer.Listing($"/dav/game/{Backup}_mtime{Original + 400}/"));
+        var questions = 0;
+        _vm.ResolveConflict = _ => { questions++; return Task.FromResult(ConflictChoice.UseCloud); };
+        await _vm.AutoSyncAllGamesAsync();
+        await _vm.RefreshGamesAsync();
+        await _vm.BackupNewGameAsync(_item.Game);
+        Assert.Equal(0, questions);
+        Assert.Equal(SyncStatusKind.Conflict, _item.Status.Kind);
+        Assert.Equal("mine", File.ReadAllText(Slot));
+        Assert.Equal("theirs", File.ReadAllText(Remote));
+        Assert.All(_server.Requests, request => Assert.Equal("PROPFIND", request.Method));
+    }
+}

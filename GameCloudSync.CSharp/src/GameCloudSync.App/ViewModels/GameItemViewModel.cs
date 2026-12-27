@@ -52,7 +52,7 @@ public sealed class GameItemViewModel : ObservableObject
     public bool HasFailure => !string.IsNullOrEmpty(_lastFailure);
 
     /// <summary>The game needs the user's attention: it can't be backed up, or its last backup failed.</summary>
-    public bool HasProblem => HasFailure || Status.Kind == SyncStatusKind.Error;
+    public bool HasProblem => HasFailure || Status.Kind is SyncStatusKind.Error or SyncStatusKind.Conflict;
 
     public void SetLastFailure(string? message)
     {

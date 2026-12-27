@@ -36,8 +36,8 @@ internal sealed class FakeWebDavServer
         };
     }
 
-    public BackupService CreateBackupService(string? snapshotRoot = null) =>
-        new((url, password) => new WebDavClient(url, "", password, messageHandler: new Handler(this)), snapshotRoot);
+    public BackupService CreateBackupService(string? snapshotRoot = null, SyncBaselineStore? baselines = null) =>
+        new((url, password) => new WebDavClient(url, "", password, messageHandler: new Handler(this)), snapshotRoot, baselines);
 
     private async Task<HttpResponseMessage> HandleAsync(HttpRequestMessage request, CancellationToken ct)
     {

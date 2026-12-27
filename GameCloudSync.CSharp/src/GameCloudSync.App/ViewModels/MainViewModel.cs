@@ -394,7 +394,8 @@ public sealed class MainViewModel : ObservableObject
                 {
                     // Copying and fingerprinting a big save takes a while; the window keeps drawing meanwhile.
                     var result = await Task.Run(() =>
-                        _backupService.RunBackupAsync(item.Game, _config, _webDavPassword, AppendLog, ct: ct), ct);
+                        _backupService.RunBackupAsync(item.Game, _config, _webDavPassword, AppendLog, ct: ct,
+                            preservePrevious: item.Status.Kind != SyncStatusKind.LocalNew), ct);
                     item.SetLastFailure(result.HasFailures ? result.FailureSummary : null);
                     if (result.HasFailures)
                         failures.Add($"{item.Name}: {result.FailureSummary}");
@@ -421,7 +422,7 @@ public sealed class MainViewModel : ObservableObject
         Interlocked.Increment(ref _backgroundJobs);
         try
         {
-            var result = await Task.Run(() => _backupService.RunBackupAsync(game, _config, _webDavPassword, AppendLog));
+            var result = await Task.Run(() => _backupService.RunGuardedBackupAsync(game, _config, _webDavPassword, AppendLog));
             RunOnUi(() =>
             {
                 var item = Games.FirstOrDefault(g => ReferenceEquals(g.Game, game));
@@ -465,7 +466,7 @@ public sealed class MainViewModel : ObservableObject
         }
         if (item.Game.HasMethod(Constants.MethodWebDav) && !string.IsNullOrEmpty(_config.WebDavUrl))
         {
-            var backups = await _backupService.ListWebDavBackupsAsync(item.Game, _config, _webDavPassword);
+            var backups = await _backupService.ListWebDavBackupsOrThrowAsync(item.Game, _config, _webDavPassword);
             if (backups.Count > 0)
                 sources.Add(new BackupSource("WebDAV", Constants.MethodWebDav, backups[0].Name));
         }
@@ -517,6 +518,7 @@ public sealed class MainViewModel : ObservableObject
         try
         {
             await WithMonitoringPausedAsync(() => Task.Run(() => restore(ct), ct));
+            item.SetLastFailure(null);
             return true;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -533,7 +535,7 @@ public sealed class MainViewModel : ObservableObject
 
     /// <summary>Restores several games one after another; one failure doesn't stop the rest, a cancel does.</summary>
     public async Task<(int Restored, List<string> Failed, bool Cancelled)> RestoreManyAsync(
-        IReadOnlyList<(GameItemViewModel Item, BackupSource Source)> plan)
+        IReadOnlyList<(GameItemViewModel Item, SyncPlan Plan)> plan)
     {
         var restored = 0;
         var failed = new List<string>();
@@ -545,7 +547,7 @@ public sealed class MainViewModel : ObservableObject
             {
                 for (var i = 0; i < plan.Count; i++)
                 {
-                    var (item, source) = plan[i];
+                    var (item, check) = plan[i];
                     if (ct.IsCancellationRequested)
                     {
                         cancelled = true;
@@ -554,7 +556,14 @@ public sealed class MainViewModel : ObservableObject
                     SetBusyProgress(Localization.T("Busy.RestoringN", item.Name, i + 1, plan.Count), ct);
                     try
                     {
-                        await Task.Run(() => RestoreCoreAsync(item.Game, source, ct), ct);
+                        if (!check.CanRestoreInBatch || !Games.Contains(item))
+                            throw new IOException(Localization.T("Sync.Recheck"));
+                        await Task.Run(async () =>
+                        {
+                            await _backupService.VerifyPlanAsync(item.Game, _config, _webDavPassword, check, ct);
+                            await RestoreCoreAsync(item.Game, check.Source!, ct);
+                        }, ct);
+                        item.SetLastFailure(null);
                         restored++;
                     }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -863,7 +872,7 @@ public sealed class MainViewModel : ObservableObject
         return answer.Task;
     }
 
-    private async Task AutoSyncAllGamesAsync()
+    internal async Task AutoSyncAllGamesAsync()
     {
         foreach (var game in _config.Games.ToList())
         {
@@ -885,59 +894,47 @@ public sealed class MainViewModel : ObservableObject
 
     private async Task AutoSyncGameAsync(GameConfig game)
     {
-        var localTime = FileUtil.GetLatestMTime(game.Save);
-        if (localTime == 0)
-            return;
-        var source = await _backupService.FindLatestSourceAsync(game, _config, _webDavPassword);
-        long cloudTime = 0;
-        if (source is not null)
+        var plan = await _backupService.PlanSyncAsync(game, _config, _webDavPassword);
+        if (plan.LocalTime == 0)
+            return; // No local progress yet: keep the existing opt-in download for a new PC.
+        var action = plan.Status.Kind;
+        var wasConflict = action == SyncStatusKind.Conflict;
+        if (plan.CloudVersionsDiffer || action == SyncStatusKind.Error)
         {
-            cloudTime = source.Method == Constants.MethodOneDrive
-                ? FileUtil.GetLatestMTime(source.Path)
-                : BackupName.Parse(source.Path).MTime;
+            AppendLog(Localization.T("Log.AutoSyncGameFailed", game.Name, plan.Status.Detail ?? plan.Status.Text));
+            return;
         }
-        // Both sides moved on since the last sync here, so the newer one isn't necessarily the one to keep.
-        if (source is not null && _backupService.ChangedOnBothSides(game, localTime, cloudTime))
+        if (wasConflict && plan.Source is { } source)
         {
             AppendLog(Localization.T("Log.AutoSyncConflict", game.Name));
-            var baseline = _backupService.Baselines?.Get(game.Name) ?? 0;
-            switch (await AskConflictAsync(new SyncConflict(game, localTime, cloudTime, baseline, source)))
+            var answer = await AskConflictAsync(new SyncConflict(game, plan.LocalTime, plan.CloudTime, plan.Baseline, source));
+            if (answer == ConflictChoice.Skip)
             {
-                case ConflictChoice.KeepLocal:
-                    AppendLog(Localization.T("Log.ConflictKeepLocal", game.Name));
-                    await AutoUploadAsync(game);
-                    break;
-                case ConflictChoice.UseCloud:
-                    AppendLog(Localization.T("Log.ConflictUseCloud", game.Name));
-                    await AutoDownloadAsync(game, source);
-                    break;
-                default:
-                    AppendLog(Localization.T("Log.AutoSyncConflictSkipped", game.Name));
-                    break;
+                AppendLog(Localization.T("Log.AutoSyncConflictSkipped", game.Name));
+                return;
             }
+            action = answer == ConflictChoice.KeepLocal ? SyncStatusKind.LocalNew : SyncStatusKind.CloudNew;
+        }
+        if (!_config.Games.Contains(game) || game.Paused) return;
+        if (action == SyncStatusKind.Synced)
+        {
+            _backupService.RememberSynced(game, plan.LocalTime);
+            AppendLog(Localization.T("Log.AutoSyncSynced", game.Name));
             return;
         }
-        if (localTime - cloudTime > Constants.SyncThresholdSeconds)
+        if (action is not (SyncStatusKind.CloudNew or SyncStatusKind.LocalNew)) return;
+        await _backupService.VerifyPlanAsync(game, _config, _webDavPassword, plan);
+        if (!_config.Games.Contains(game) || game.Paused) return;
+        if (action == SyncStatusKind.CloudNew && plan.Source != null)
         {
-            AppendLog(Localization.T("Log.AutoSyncUpload", game.Name));
-            await AutoUploadAsync(game);
+            AppendLog(Localization.T(wasConflict ? "Log.ConflictUseCloud" : "Log.AutoSyncDownload", game.Name));
+            await WithMonitoringPausedAsync(() => RestoreCoreAsync(game, plan.Source, CancellationToken.None));
+            RunOnUi(() => Games.FirstOrDefault(g => ReferenceEquals(g.Game, game))?.SetLastFailure(null));
+            return;
         }
-        else if (cloudTime - localTime > Constants.SyncThresholdSeconds && source is not null)
-        {
-            AppendLog(Localization.T("Log.AutoSyncDownload", game.Name));
-            await AutoDownloadAsync(game, source);
-        }
-        else
-        {
-            // Both sides agree: from here on, a change on either side is measured against this.
-            _backupService.RememberSynced(game, localTime);
-            AppendLog(Localization.T("Log.AutoSyncSynced", game.Name));
-        }
-    }
-
-    private async Task AutoUploadAsync(GameConfig game)
-    {
-        var result = await _backupService.RunBackupAsync(game, _config, _webDavPassword, AppendLog);
+        AppendLog(Localization.T(wasConflict ? "Log.ConflictKeepLocal" : "Log.AutoSyncUpload", game.Name));
+        var result = await _backupService.RunBackupAsync(game, _config, _webDavPassword, AppendLog,
+            preservePrevious: wasConflict);
         RunOnUi(() =>
         {
             var item = Games.FirstOrDefault(g => ReferenceEquals(g.Game, game));
@@ -945,13 +942,6 @@ public sealed class MainViewModel : ObservableObject
             if (result.HasFailures)
                 RaiseFailureNotice(game.Name, result.FailureSummary);
         });
-        await Task.Delay(1000);
-    }
-
-    private async Task AutoDownloadAsync(GameConfig game, BackupSource source)
-    {
-        await WithMonitoringPausedAsync(() => RestoreCoreAsync(game, source, CancellationToken.None));
-        await Task.Delay(1000);
     }
 
     /// <summary>Runs work off the UI thread, counted in <see cref="HasBackgroundWork"/> until it ends.</summary>

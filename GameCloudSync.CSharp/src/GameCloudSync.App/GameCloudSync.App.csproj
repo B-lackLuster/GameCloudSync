@@ -13,6 +13,7 @@
     <Version>2.4.0</Version>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="GameCloudSync.App.Tests" />
     <ProjectReference Include="..\GameCloudSync.Core\GameCloudSync.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
