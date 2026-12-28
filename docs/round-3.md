@@ -44,15 +44,36 @@ Release 零警告零错误，Core 391 + App 28 = 419 项通过。产物 `build/r
 
 Release 零警告零错误，Core 396 + App 28 = 424 项通过。产物 `build/round-3-retention/GameCloudSync.exe`。独立副本 6 项入口检查通过。
 
+## 本地交付
+
+最后一次程序改动为 `261b4c9`。远端 main 核对为 `ad427af`，与本地不同。保留原分发目录，最终包使用包含本记录和中英文 README 的提交构建。请使用 `build/round-3-delivery/` 下的 Windows x64 免安装包，先前按短提交号命名的候选包中程序属性仍指向较早的提交。
+
+- `GameCloudSync.exe` 为自包含单文件，文件版本为 `2.4.0.0`，产品版本为 `2.4.0+` 加构建时的完整 Git 提交号。
+- `GameCloudSync-win-x64.zip` 仅包含根目录下的 `GameCloudSync.exe`。发布原件、交付副本和解压副本的 SHA-256 必须一致。
+- 构建后将完整提交号、版本、文件大小、散列和实际测试结果写入交付目录的 `verification.md` 和 `SHA256SUMS.txt`。这两个文件仅随本地构建保存，避免将构建自己的提交号写回源码。
+
+回归基准为 Release 构建零警告零错误，Core 396 项、App 28 项，共 424 项，另有 3 项 Python 脚本测试。独立 EXE 和解压副本分别验证相同的 6 项行为，包括启动恢复、覆盖前快照、监控恢复与版本保留、嵌套路径拦截、回退保护和虚构旧密码迁移。
+
 ## 复验命令
 
-在仓库根目录使用 PowerShell 7 和 .NET 9 SDK。运行入口验证前需要没有其他 GameCloudSync 实例，脚本会自行检查。每次新建独立目录，结束时仅停止本次副本，保留测试记录。
+在仓库根目录使用 PowerShell 7、.NET 9 SDK 和 Python 3。下面的命令在新目录复验，不覆盖交付包。运行入口验证前需要没有其他 GameCloudSync 实例，脚本会自行检查。每次新建独立目录，结束时仅停止本次副本，保留测试记录。
 
 ```powershell
 dotnet build GameCloudSync.CSharp/GameCloudSync.sln -c Release
 dotnet test GameCloudSync.CSharp/GameCloudSync.sln -c Release --no-build
-dotnet publish GameCloudSync.CSharp/src/GameCloudSync.App -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o build/round-3-retention
-./scripts/test-portable.ps1 -Executable ./build/round-3-retention/GameCloudSync.exe
+python -B -m unittest discover -s scripts -p 'test_*.py'
+$out = "build/recheck-$([guid]::NewGuid().ToString('N'))"
+dotnet publish GameCloudSync.CSharp/src/GameCloudSync.App -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o "$out/publish"
+$exe = "$out/publish/GameCloudSync.exe"
+$zip = "$out/GameCloudSync-win-x64.zip"
+if ((Get-Item $exe).VersionInfo.ProductVersion -cne "2.4.0+$(git rev-parse HEAD)") { throw '提交号不符' }
+Compress-Archive -LiteralPath $exe -DestinationPath $zip -CompressionLevel NoCompression
+Expand-Archive -LiteralPath $zip -DestinationPath "$out/extracted"
+$copy = "$out/extracted/GameCloudSync.exe"
+Get-FileHash -LiteralPath $exe,$copy,$zip -Algorithm SHA256
+if ((Get-FileHash $exe).Hash -ne (Get-FileHash $copy).Hash) { throw '解压后散列不符' }
+./scripts/test-portable.ps1 -Executable $exe
+./scripts/test-portable.ps1 -Executable $copy
 ```
 
 ## 后续与验证范围

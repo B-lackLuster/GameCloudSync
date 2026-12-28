@@ -119,6 +119,8 @@ The WebDAV password is encrypted with Windows DPAPI and never written to the con
 | ☁ Cloud is newer (download) | The cloud holds a newer backup, e.g. from another PC | "Download" |
 | ☁ No local save (downloadable) | This PC has no save yet, the cloud has a backup | "Download" |
 | ⚠ Changed on both sides | Both this PC and the cloud got new saves since the last sync | Decide which one to keep; the other isn't lost |
+| Rolled back · Choose a save | A backup or snapshot was restored from history | Upload to keep this save, or download the latest version from the main window |
+| History changed · Check saves | Another version appeared during upload or device clocks disagree | Check clocks and backup history before uploading or downloading manually |
 | Waiting for first backup... | There is no backup yet | Wait for the automatic backup, or "Upload" |
 | ⏸ Paused | Sync is paused | "▶ Resume Sync" in the game menu |
 | ⛔ … | Invalid save path, OneDrive folder missing, WebDAV login failed or unreachable, … | Hover over the status for the reason and fix the setting it names |
@@ -130,9 +132,9 @@ The WebDAV password is encrypted with Windows DPAPI and never written to the con
 - A save is backed up 5 seconds after its folder stops changing; while a game keeps writing, the backup waits at most 120 seconds
 - One game is backed up at a time; a save made during a running backup is queued for the next one, never dropped
 - A target that already holds the same content is skipped
-- Failed backups are retried after 30 seconds, 2 minutes, 10 minutes, 30 minutes and 1 hour
-- A backup is written as `incomplete_save_…` and renamed to `save_…` only once complete, so an interrupted backup is never taken for the newest one
-- Only the latest N backups per game are kept (10 by default); older ones are cleaned up
+- The monitor retries network failures after 30 seconds, 2 minutes, 10 minutes, 30 minutes and 1 hour. Use the game card to retry sooner. When monitoring restarts it checks outstanding uploads and retries missing copies. Conflicts require a decision.
+- Backups normally start as `incomplete_save_…` and are renamed once complete. On WebDAV servers without MOVE, each version gets a unique folder and a separate `complete_save_…` marker beside it. Keep the marker and update every PC. Older clients cannot identify incomplete copies.
+- The default is 10 versions per game. Conflicts and delayed listings may leave extra copies. The app also keeps 10 game list backups and offers an earlier readable copy if the latest one is empty or damaged.
 
 ### Cloud layout
 
@@ -163,9 +165,13 @@ Since game names become folder names, they can't contain `\ / : * ? " < > |` or 
 ### Restoring
 
 - Before a local save is overwritten, it is kept as a pre-restore snapshot (the latest 5 per game)
-- A cloud backup is first downloaded to a temporary folder and only replaces the local save once complete; if that fails halfway, the original save stays as it was
+- Close the game before restoring. Downloads go to a temporary folder. Changes to local saves during confirmation or download stop replacement. The app also checks file lengths and version tags when WebDAV supplies them.
+- Restoring from History or a snapshot pauses automatic sync for that game across restarts. A successful manual upload or download from the main window resumes it.
+- To keep a separate copy, download from Backup History. The app numbers the copy if that name is already taken.
 
 ### Save paths
+
+Give each game its own folder. Save folders must stay separate from each other, backups and snapshots. Choose the actual save folder and avoid links inside it.
 
 - In "Add Game" and "Edit Game Settings", a save path may be written like `%APPDATA%\StardewValley\Saves`; it is expanded to this PC's full path when saved
 - When a config from another PC is imported or restored from the cloud, `C:\Users\<their user name>\` in its paths is switched to this PC's user folder
@@ -189,7 +195,8 @@ Next to the exe by default (portable). If that folder can't be written (for exam
 | --- | --- |
 | `config.json` | Settings and the game list; `config.json.bak` is the last successfully saved copy, used automatically if the config gets damaged |
 | `.gcs_webdav.cred` | The encrypted WebDAV password, readable only by the current Windows user |
-| `sync-state.json` | The save time each game was last synced at |
+| `sync-state.json` | The last synced save time or protection after a manual rollback |
+| `pending-backups.json` | Unfinished automatic backups and history changes awaiting a decision on this PC |
 | `logs\gamecloudsync.log` | The run log (about 1 MB per file, plus one older file) |
 | `restore-snapshots\` | Pre-restore snapshots |
 
