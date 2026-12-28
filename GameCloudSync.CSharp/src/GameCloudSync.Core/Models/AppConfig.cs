@@ -28,4 +28,12 @@ public sealed class AppConfig
     /// <summary>A release the user chose not to install ("2.3.0"); a newer one is offered again.</summary>
     public string SkippedUpdateVersion { get; set; } = "";
     public List<GameConfig> Games { get; set; } = new();
+
+    /// <summary>Stage settings and membership changes. Replace edited rows instead of mutating shared games.</summary>
+    public AppConfig CopyForEdit()
+    {
+        var draft = (AppConfig)MemberwiseClone();
+        draft.Games = [.. Games];
+        return draft;
+    }
 }

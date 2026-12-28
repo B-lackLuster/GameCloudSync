@@ -67,22 +67,50 @@ public sealed class ConfigStore
     }
 
     /// <summary>Atomically writes the config: temp file + replace, like the Python original.</summary>
-    public void Save(AppConfig config)
+    public void Save(AppConfig config, SecretStore? secrets = null, string? password = null)
+    {
+        lock (_lock)
+            SaveJson(JsonSerializer.Serialize(config, SerializerOptions), secrets, password);
+    }
+
+    public void MigrateLegacyPassword(SecretStore secrets)
     {
         lock (_lock)
         {
-            var tmp = _configPath + ".tmp";
-            var json = JsonSerializer.Serialize(config, SerializerOptions);
+            if (ReadIfExists(_configPath) is not { } text ||
+                JsonNode.Parse(text) is not JsonObject node ||
+                node["webdav_password"] is not JsonValue value ||
+                !value.TryGetValue<string>(out var legacy)) return;
+            var stored = secrets.HasStoredPassword();
+            if (stored && secrets.LoadPassword() == null)
+                throw new IOException(Localization.T("Set.PasswordStoreFailed"));
+            node.Remove("webdav_password");
+            SaveJson(node.ToJsonString(SerializerOptions), secrets,
+                stored || string.IsNullOrEmpty(legacy) ? null : legacy);
+        }
+    }
+
+    private void SaveJson(string json, SecretStore? secrets, string? password)
+    {
+        var tmp = _configPath + ".tmp";
+        void Publish() => File.Move(tmp, _configPath, overwrite: true);
+        try
+        {
             File.WriteAllText(tmp, json, new System.Text.UTF8Encoding(false));
-            File.Move(tmp, _configPath, overwrite: true);
-            try
-            {
-                File.Copy(_configPath, BackupPath, overwrite: true);
-            }
-            catch
-            {
-                // The config itself was saved; the next save refreshes the backup.
-            }
+            if (password == null) Publish();
+            else (secrets ?? throw new ArgumentNullException(nameof(secrets))).SaveAlongsideConfig(password, Publish);
+        }
+        finally
+        {
+            try { File.Delete(tmp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        try
+        {
+            File.Copy(_configPath, BackupPath, overwrite: true);
+        }
+        catch
+        {
+            // The config itself was saved; the next save refreshes the backup.
         }
     }
 

@@ -101,6 +101,79 @@ public sealed class DesktopWorkflowTests : IDisposable
     }
 
     [Fact]
+    public void Import_NoAcceptedGame_DoesNotChangeDefaultsCredentialsOrSyncState()
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            webdav_url = "https://example.test",
+            webdav_password = "never-store",
+            default_max_backups = 1,
+            games = new object?[] { null, new { name = "game", save = Path.Combine(_root, "replacement") },
+                new { name = "bad", save = Path.Combine(_root, "save", "nested") } }
+        });
+        var prior = File.ReadAllText(_vm.ConfigStore.ConfigPath);
+        var result = _vm.ImportConfig(json, _ => _root, _ => false, _ => throw new Exception("unexpected prompt"));
+        Assert.Equal(0, result.Imported);
+        Assert.Equal(prior, File.ReadAllText(_vm.ConfigStore.ConfigPath));
+        Assert.Equal("", _vm.Config.WebDavUrl);
+        Assert.Equal(Constants.DefaultMaxBackups, _vm.Config.DefaultMaxBackups);
+        Assert.Equal(Original, _state.Get("game"));
+        Assert.Null(_vm.SecretStore.LoadPassword());
+        Assert.Same(_item, Assert.Single(_vm.Games));
+    }
+
+    [Fact]
+    public void Import_ExistingSaveUnderNewCloudTarget_RejectsTheChange()
+    {
+        var config = System.Text.Json.JsonSerializer.Serialize(new[] { new { name = "other", save = Path.Combine(_root, "other") } });
+        var original = _vm.Config.CloudRoot;
+        Assert.Throws<InvalidDataException>(() =>
+            _vm.ImportConfig(config, _ => Path.GetDirectoryName(Slot), _ => true, _ => true));
+        Assert.Equal(original, _vm.Config.CloudRoot);
+        Assert.Equal(original, _vm.ConfigStore.Load().CloudRoot);
+        Assert.Single(_vm.Games);
+    }
+
+    [Fact]
+    public void Import_RechecksBatchAndAppliesOnlyConsistentSettings()
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            webdav_url = "example.test/dav", webdav_username = "offline", webdav_password = "temporary",
+            default_max_backups = 3, default_download_source = "webdav",
+            games = new object?[] { null, new { name = "game", save = Path.Combine(_root, "replacement") },
+                new { name = "other", save = Path.Combine(_root, "replacement", "nested") },
+                new { name = "valid", save = Path.Combine(_root, "sibling") } }
+        });
+        var result = _vm.ImportConfig(json, _ => null, _ => true, url => url == "https://example.test/dav");
+        Assert.Equal(2, result.Imported);
+        Assert.Equal(2, _vm.Games.Count);
+        var saved = _vm.ConfigStore.Load();
+        Assert.Equal(new[] { "game", "valid" }, saved.Games.Select(g => g.Name));
+        Assert.Equal(3, saved.DefaultMaxBackups);
+        Assert.Equal("webdav", saved.DefaultDownloadSource);
+        Assert.Equal("https://example.test/dav", saved.WebDavUrl);
+        Assert.Equal("temporary", _vm.SecretStore.LoadPassword());
+        Assert.DoesNotContain("temporary", File.ReadAllText(_vm.ConfigStore.ConfigPath));
+        Assert.Equal(0, _state.Get("game"));
+        Assert.Equal("mine", File.ReadAllText(Slot));
+    }
+
+    [Fact]
+    public async Task ConfigWriteFailure_DoesNotAddCloudGamesOrReplaceExistingRows()
+    {
+        var import = System.Text.Json.JsonSerializer.Serialize(new[] { new { name = "game", save = Path.Combine(_root, "other") } });
+        Directory.CreateDirectory(_vm.ConfigStore.ConfigPath + ".tmp");
+        Assert.ThrowsAny<UnauthorizedAccessException>(() => _vm.ImportConfig(import, _ => null, _ => true, _ => false));
+        await Assert.ThrowsAnyAsync<UnauthorizedAccessException>(() => _vm.MergeCloudConfigAsync("OneDrive", "config.json",
+            [new() { Name = "new", Save = Path.Combine(_root, "new") }]));
+        Assert.Same(_item, Assert.Single(_vm.Games));
+        Assert.Same(_item.Game, Assert.Single(_vm.Config.Games));
+        Assert.Equal(Original, _state.Get("game"));
+        Assert.Equal(Path.Combine(_root, "save"), _vm.ConfigStore.Load().Games.Single().Save);
+    }
+
+    [Fact]
     public async Task CloudMerge_RejectsNestedSavesAgainstLocalGamesAndEarlierRows()
     {
         var count = await _vm.MergeCloudConfigAsync("OneDrive", "config.json", [

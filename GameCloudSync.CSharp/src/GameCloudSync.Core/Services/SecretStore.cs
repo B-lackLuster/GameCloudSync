@@ -22,6 +22,31 @@ public sealed class SecretStore
 
     private string CredPath => Path.Combine(_appDir, Constants.CredFileName);
 
+    // Keep the original encrypted bytes, including older formats, until config.json was replaced.
+    internal void SaveAlongsideConfig(string password, Action replaceConfig)
+    {
+        lock (_lock)
+        {
+            byte[]? previous;
+            try { previous = File.ReadAllBytes(CredPath); }
+            catch (FileNotFoundException) { previous = null; }
+            if (!SavePassword(password))
+                throw new IOException(Localization.T("Set.PasswordStoreFailed"));
+            try { replaceConfig(); }
+            catch
+            {
+                if (previous == null)
+                    File.Delete(CredPath);
+                else
+                {
+                    File.WriteAllBytes(CredPath + ".tmp", previous);
+                    File.Move(CredPath + ".tmp", CredPath, overwrite: true);
+                }
+                throw;
+            }
+        }
+    }
+
     public bool HasStoredPassword()
     {
         var cred = LoadCredJson();

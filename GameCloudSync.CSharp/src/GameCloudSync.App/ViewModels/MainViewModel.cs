@@ -15,7 +15,7 @@ public enum ConflictChoice { Skip, KeepLocal, UseCloud }
 /// <summary>A save that changed on this PC and in the cloud since the two were last in sync here.</summary>
 public sealed record SyncConflict(GameConfig Game, long LocalMTime, long CloudMTime, long BaselineMTime, BackupSource Source);
 
-public sealed class MainViewModel : ObservableObject
+public sealed partial class MainViewModel : ObservableObject
 {
     private readonly ConfigStore _configStore;
     private readonly SecretStore _secretStore;
@@ -258,11 +258,6 @@ public sealed class MainViewModel : ObservableObject
         _selectedGames = selected.OfType<GameItemViewModel>().ToList();
         OnPropertyChanged(nameof(HasSelection));
         OnPropertyChanged(nameof(CanUseSelection));
-    }
-
-    public void SetWebDavPassword(string password)
-    {
-        _webDavPassword = password;
     }
 
     // ---------------- Startup ----------------
@@ -652,8 +647,17 @@ public sealed class MainViewModel : ObservableObject
 
     public void ApplyConfigChange(Action<AppConfig> change)
     {
-        change(_config);
-        _configStore.Save(_config);
+        var draft = _config.CopyForEdit();
+        change(draft);
+        SaveSettings(draft);
+    }
+
+    internal void SaveSettings(AppConfig draft, string? password = null)
+    {
+        _configStore.Save(draft, _secretStore, password);
+        if (password != null) _webDavPassword = password;
+        _config = draft;
+        OnPropertyChanged(nameof(Config));
         OnPropertyChanged(nameof(CloudStatusText));
         OnPropertyChanged(nameof(CloudStatusBrush));
     }
@@ -748,6 +752,7 @@ public sealed class MainViewModel : ObservableObject
         var result = new List<GameConfig>();
         foreach (var game in cloudGames)
         {
+            if (known.Contains(game.Name)) continue;
             var nameError = GameNames.Validate(game.Name, Array.Empty<GameConfig>());
             if (nameError != GameNameError.None)
             {
@@ -786,20 +791,9 @@ public sealed class MainViewModel : ObservableObject
     {
         if (_pendingCloudGames.Count == 0)
             return 0;
-        var imported = 0;
-        foreach (var ng in NewCloudGames(_pendingCloudGames, logInvalid: true))
-        {
-            ng.Save = FileUtil.FixSavePath(ng.Save);
-            _config.Games.Add(ng);
-            Games.Add(new GameItemViewModel(ng));
-            imported++;
-        }
+        var imported = CommitCloudGames(_pendingCloudGames);
         if (imported > 0)
-        {
-            _configStore.Save(_config);
-            _monitoring.RestartIfActive();
             AppendLog(Localization.T("Log.CfgUpdated", _pendingCloudSource, imported));
-        }
         _pendingCloudGames = new List<GameConfig>();
         _pendingCloudSource = "";
         HasPendingCloudUpdate = false;
@@ -809,20 +803,9 @@ public sealed class MainViewModel : ObservableObject
 
     public async Task<int> MergeCloudConfigAsync(string sourceLabel, string filename, IReadOnlyList<GameConfig> cloudGames)
     {
-        var imported = 0;
-        foreach (var ng in NewCloudGames(cloudGames, logInvalid: true))
-        {
-            ng.Save = FileUtil.FixSavePath(ng.Save);
-            _config.Games.Add(ng);
-            Games.Add(new GameItemViewModel(ng));
-            imported++;
-        }
+        var imported = CommitCloudGames(cloudGames);
         if (imported > 0)
-        {
-            _configStore.Save(_config);
-            _monitoring.RestartIfActive();
             AppendLog(Localization.T("Log.CfgMerged", sourceLabel, imported));
-        }
         await RefreshGamesAsync();
         return imported;
     }

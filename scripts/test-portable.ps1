@@ -41,6 +41,7 @@ $before = [DateTimeOffset]::UtcNow.AddHours(-2)
     cloud_root = $cloud
     auto_sync_on_startup = $true
     auto_check_updates = $false
+    webdav_password = 'isolated-test-only'
     auto_backup_config_to_cloud = $false
     autostart = $false
     background_mode = $false
@@ -85,6 +86,11 @@ try {
         throw 'The rollback was not preserved'
     }
     Write-Output 'PASS rollback survives startup'
+    if (!(Test-Path -LiteralPath "$dir/.gcs_webdav.cred") -or
+        (Select-String -LiteralPath "$dir/config.json","$dir/config.json.bak" -SimpleMatch 'isolated-test-only' -Quiet)) {
+        throw 'Legacy credential migration did not complete'
+    }
+    Write-Output 'PASS isolated legacy password migration'
 } finally {
     if (!$proc.HasExited -and $proc.Path -eq $copy) {
         $proc.Kill()

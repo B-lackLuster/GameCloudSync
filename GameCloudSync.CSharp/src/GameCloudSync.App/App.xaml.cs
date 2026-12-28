@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Text;
-using System.Text.Json.Nodes;
 using System.Windows;
 using System.IO;
 using GameCloudSync.Core;
@@ -90,7 +89,15 @@ public partial class App : Application
             return;
         }
         var secretStore = new SecretStore(appDir);
-        MigrateLegacyPassword(appDir, configStore, secretStore);
+        try { configStore.MigrateLegacyPassword(secretStore); }
+        catch (Exception ex)
+        {
+            _fileLog.Write(Localization.T("Set.PasswordStoreFailed"));
+            MessageBox.Show(Localization.T("Cfg.ReadFailed", configStore.ConfigPath, ex.Message), "GameCloudSync",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown();
+            return;
+        }
 
         var ui = SynchronizationContext.Current!;
         // Background work logs from any thread: the file gets the line at once, the activity list on the UI thread.
@@ -323,36 +330,6 @@ public partial class App : Application
         }
     }
 
-    /// <summary>
-    /// One-time migration: a plain-text webdav_password in config.json is moved
-    /// into the DPAPI secret store and removed from the file (like the Python app).
-    /// </summary>
-    private static void MigrateLegacyPassword(string appDir, ConfigStore configStore, SecretStore secretStore)
-    {
-        var configPath = configStore.ConfigPath;
-        if (!File.Exists(configPath) || secretStore.HasStoredPassword())
-            return;
-        try
-        {
-            var text = File.ReadAllText(configPath);
-            var node = JsonNode.Parse(text) as JsonObject;
-            if (node is null || node["webdav_password"] is not { } pwNode)
-                return;
-            var legacy = pwNode.GetValue<string>();
-            if (!string.IsNullOrEmpty(legacy))
-                secretStore.SavePassword(legacy);
-            node.Remove("webdav_password");
-            File.WriteAllText(configPath, node.ToJsonString(new System.Text.Json.JsonSerializerOptions
-            {
-                WriteIndented = true,
-                Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-            }), new UTF8Encoding(false));
-        }
-        catch
-        {
-            // Non-fatal; the user can re-enter the password.
-        }
-    }
 
     private void WriteCrashLog(string source, Exception? ex)
     {

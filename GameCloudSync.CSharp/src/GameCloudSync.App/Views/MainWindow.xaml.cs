@@ -3,7 +3,6 @@ using System.IO;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -901,115 +900,32 @@ public partial class MainWindow : Window
         try
         {
             var text = await File.ReadAllTextAsync(open.FileName);
-            var root = JsonNode.Parse(text);
-            List<GameConfig> importedGames;
-            if (root is JsonArray)
+            if (!_vm.CanAct) return;
+            string? ChooseRoot(string current)
             {
-                importedGames = JsonSerializer.Deserialize<List<GameConfig>>(text, ConfigJsonOptions) ?? new();
+                if (current.Length == 0)
+                    return PickFolder(Localization.T("Msg.ImportPickCloudRoot"));
+                return MessageBox.Show(this, Localization.T("Msg.ImportCloudRootAsk", current),
+                    Localization.T("Msg.ImportCloudRootTitle"), MessageBoxButton.YesNo, MessageBoxImage.Question,
+                    MessageBoxResult.No) == MessageBoxResult.Yes
+                    ? PickFolder(Localization.T("Msg.ImportPickNewCloudRoot")) : null;
             }
-            else if (root is JsonObject obj)
+
+            var (importedCount, fixedPaths) = _vm.ImportConfig(text, ChooseRoot,
+                name => MessageBox.Show(this, Localization.T("Msg.ImportDuplicateAsk", name),
+                    Localization.T("Msg.ImportDuplicateTitle"), MessageBoxButton.YesNo, MessageBoxImage.Question,
+                    MessageBoxResult.No) == MessageBoxResult.Yes,
+                url => MessageBox.Show(this, Localization.T("Msg.ImportWebDavAsk", url),
+                    Localization.T("Msg.ImportWebDavTitle"), MessageBoxButton.YesNo, MessageBoxImage.Question,
+                    MessageBoxResult.No) == MessageBoxResult.Yes);
+            if (importedCount == 0)
             {
-                if (obj["webdav_url"]?.GetValue<string>() is { Length: > 0 } url &&
-                    string.IsNullOrEmpty(_vm.Config.WebDavUrl) &&
-                    MessageBox.Show(this, Localization.T("Msg.ImportWebDavAsk"), Localization.T("Msg.ImportWebDavTitle"),
-                        MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
-                {
-                    _vm.Config.WebDavUrl = url;
-                    _vm.Config.WebDavUsername = obj["webdav_username"]?.GetValue<string>() ?? "";
-                    var importedPw = obj["webdav_password"]?.GetValue<string>() ?? "";
-                    if (!string.IsNullOrEmpty(importedPw))
-                    {
-                        _vm.SecretStore.SavePassword(importedPw);
-                        _vm.SetWebDavPassword(importedPw);
-                    }
-                    else
-                    {
-                        _vm.SecretStore.ClearPassword();
-                    }
-                }
-                if (obj["default_max_backups"] is { } mb && mb.GetValue<int>() > 0)
-                    _vm.Config.DefaultMaxBackups = mb.GetValue<int>();
-                if (obj["default_download_source"] is { } dl && dl.GetValue<string>() is { Length: > 0 } dlSrc)
-                    _vm.Config.DefaultDownloadSource = dlSrc;
-                importedGames = obj["games"] is JsonArray ga
-                    ? JsonSerializer.Deserialize<List<GameConfig>>(ga.ToJsonString(), ConfigJsonOptions) ?? new()
-                    : new List<GameConfig>();
-            }
-            else
-            {
-                MessageBox.Show(this, Localization.T("Msg.ImportBadFormat"), Localization.T("Common.Error"),
-                    MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show(this, Localization.T("Msg.ImportSkipped"), Localization.T("Common.Info"),
+                    MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
-
-            if (importedGames.Count == 0)
-            {
-                MessageBox.Show(this, Localization.T("Msg.ImportNoGames"), Localization.T("Common.Error"),
-                    MessageBoxButton.OK, MessageBoxImage.Error);
-                return;
-            }
-            foreach (var ig in importedGames)
-                NormalizeImportedGame(ig);
-
-            // OneDrive root confirmation
-            if (string.IsNullOrEmpty(_vm.Config.CloudRoot))
-            {
-                var folder = PickFolder(Localization.T("Msg.ImportPickCloudRoot"));
-                if (folder is not null)
-                    _vm.Config.CloudRoot = folder;
-            }
-            else if (MessageBox.Show(this, Localization.T("Msg.ImportCloudRootAsk", _vm.Config.CloudRoot),
-                         Localization.T("Msg.ImportCloudRootTitle"), MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
-            {
-                var folder = PickFolder(Localization.T("Msg.ImportPickNewCloudRoot"));
-                if (folder is not null)
-                    _vm.Config.CloudRoot = folder;
-            }
-
-            var importedCount = 0;
-            var fixedPaths = 0;
-            foreach (var ig in importedGames)
-            {
-                if (string.IsNullOrEmpty(ig.Name) || string.IsNullOrEmpty(ig.Save))
-                    continue;
-                var nameError = GameNames.Validate(ig.Name, Array.Empty<GameConfig>());
-                if (nameError != GameNameError.None)
-                {
-                    _vm.AppendLog(Localization.T("Log.GameSkippedInvalid", ig.Name, GameNames.Describe(nameError, ig.Name)));
-                    continue;
-                }
-                if (_vm.SavePathProblem(ig) is { } pathProblem)
-                {
-                    _vm.AppendLog(Localization.T("Log.GameSkippedInvalid", ig.Name, pathProblem));
-                    continue;
-                }
-                var fixedSave = FileUtil.FixSavePath(ig.Save);
-                if (fixedSave != ig.Save)
-                    fixedPaths++;
-                ig.Save = fixedSave;
-                // Names are compared like folder names: case-insensitively.
-                bool SameName(GameConfig g) => string.Equals(g.Name, ig.Name, StringComparison.OrdinalIgnoreCase);
-                if (_vm.Config.Games.Any(SameName))
-                {
-                    if (MessageBox.Show(this, Localization.T("Msg.ImportDuplicateAsk", ig.Name), Localization.T("Msg.ImportDuplicateTitle"),
-                            MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
-                    {
-                        continue;
-                    }
-                    _vm.Config.Games.RemoveAll(SameName);
-                    foreach (var existing in _vm.Games.Where(g => SameName(g.Game)).ToList())
-                        _vm.Games.Remove(existing);
-                    _vm.ForgetSync(ig.Name);
-                }
-                _vm.Config.Games.Add(ig);
-                _vm.Games.Add(new GameItemViewModel(ig));
-                importedCount++;
-            }
-
-            _vm.ConfigStore.Save(_vm.Config);
             if (_vm.Config.AutoBackupConfigToCloud)
                 await _vm.BackupConfigToCloudAsync();
-            _vm.RestartMonitoringIfActive();
             if (fixedPaths > 0)
                 _vm.AppendLog(Localization.T("Msg.ImportFixedPaths", fixedPaths, importedCount));
             else
@@ -1033,10 +949,14 @@ public partial class MainWindow : Window
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        var count = await _vm.ApplyPendingCloudUpdateAsync();
-        if (count > 0)
-            MessageBox.Show(this, Localization.T("Msg.UpdateDone", count), Localization.T("Common.Done"),
-                MessageBoxButton.OK, MessageBoxImage.Information);
+        try
+        {
+            var count = await _vm.ApplyPendingCloudUpdateAsync();
+            if (count > 0)
+                MessageBox.Show(this, Localization.T("Msg.UpdateDone", count), Localization.T("Common.Done"),
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex) { ShowImportError(ex); }
     }
 
     private async void OnRestoreConfigFromCloud(object sender, RoutedEventArgs e)
@@ -1067,11 +987,19 @@ public partial class MainWindow : Window
         if (MessageBox.Show(this, msg, Localization.T("CfgRestore.CompareTitle"),
                 MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
             return;
-        var imported = await _vm.MergeCloudConfigAsync(source, filename, games);
-        if (imported > 0)
-            MessageBox.Show(this, Localization.T("CfgRestore.Done", imported), Localization.T("Common.Done"),
-                MessageBoxButton.OK, MessageBoxImage.Information);
+        try
+        {
+            var imported = await _vm.MergeCloudConfigAsync(source, filename, newGames);
+            if (imported > 0)
+                MessageBox.Show(this, Localization.T("CfgRestore.Done", imported), Localization.T("Common.Done"),
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex) { ShowImportError(ex); }
     }
+
+    private void ShowImportError(Exception ex) =>
+        MessageBox.Show(this, Localization.T("Msg.ImportFailed", ex.Message), Localization.T("Common.Error"),
+            MessageBoxButton.OK, MessageBoxImage.Error);
 
     private async void OnBackupConfigToCloud(object sender, RoutedEventArgs e)
     {
@@ -1114,16 +1042,5 @@ public partial class MainWindow : Window
             Multiselect = false
         };
         return dialog.ShowDialog(this) == true ? dialog.FolderName : null;
-    }
-
-    private static void NormalizeImportedGame(GameConfig game)
-    {
-        game.Name ??= "";
-        game.Save ??= "";
-        game.BackupMethods ??= new List<string>();
-        if (game.BackupMethods.Count == 0)
-            game.BackupMethods.Add(Constants.MethodOneDrive);
-        if (game.MaxBackups <= 0)
-            game.MaxBackups = Constants.DefaultMaxBackups;
     }
 }

@@ -172,41 +172,35 @@ public partial class SettingsDialog : Window
         if (newCloud.Length > 0 && newCloud != _vm.Config.CloudRoot && !CheckNewCloudRoot(newCloud))
             return;
 
-        if (newCloud != _vm.Config.CloudRoot)
+        var draft = _vm.Config.CopyForEdit();
+        draft.CloudRoot = newCloud;
+        draft.WebDavUrl = newUrl;
+        draft.WebDavUsername = newUser;
+        var changedCredentials = newUrl != _vm.Config.WebDavUrl || newUser != _vm.Config.WebDavUsername ||
+            newPass != _vm.WebDavPassword;
+        draft.DefaultMaxBackups = max;
+        draft.DefaultDownloadSource = _sourceKeys[Math.Max(0, DownloadSourceBox.SelectedIndex)];
+        draft.DefaultConfigSource = _sourceKeys[Math.Max(0, ConfigSourceBox.SelectedIndex)];
+        draft.BackgroundMode = BackgroundCheck.IsChecked == true;
+        draft.AutoSyncOnStartup = AutoSyncCheck.IsChecked == true;
+        draft.AutoBackupConfigToCloud = AutoConfigCheck.IsChecked == true;
+        draft.DebugWebDavLog = DebugCheck.IsChecked == true;
+        draft.AutoCheckUpdates = AutoUpdateCheck.IsChecked == true;
+        draft.Language = LanguageBox.SelectedIndex == 1 ? Localization.English : Localization.Chinese;
+        try
         {
-            _vm.Config.CloudRoot = newCloud;
+            _vm.SaveSettings(draft, changedCredentials
+                ? newUrl.Length > 0 && newUser.Length > 0 ? newPass : ""
+                : null);
         }
-        if (newUrl != _vm.Config.WebDavUrl || newUser != _vm.Config.WebDavUsername || newPass != _vm.WebDavPassword)
+        catch (Exception ex)
         {
-            _vm.Config.WebDavUrl = newUrl;
-            _vm.Config.WebDavUsername = newUser;
-            if (newUrl.Length > 0 && newUser.Length > 0 && newPass.Length > 0)
-            {
-                if (!_vm.SecretStore.SavePassword(newPass))
-                    _vm.AppendLog(Localization.T("Set.PasswordStoreFailed"));
-            }
-            else
-            {
-                _vm.SecretStore.ClearPassword();
-            }
-            _vm.SetWebDavPassword(newPass);
+            MessageBox.Show(this, Localization.T("Set.SaveFailed", ex.Message), Localization.T("Common.Error"),
+                MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
         }
-
-        _vm.Config.DefaultMaxBackups = max;
-        _vm.Config.DefaultDownloadSource = _sourceKeys[Math.Max(0, DownloadSourceBox.SelectedIndex)];
-        _vm.Config.DefaultConfigSource = _sourceKeys[Math.Max(0, ConfigSourceBox.SelectedIndex)];
-        _vm.Config.BackgroundMode = BackgroundCheck.IsChecked == true;
-        _vm.Config.AutoSyncOnStartup = AutoSyncCheck.IsChecked == true;
-        _vm.Config.AutoBackupConfigToCloud = AutoConfigCheck.IsChecked == true;
-        _vm.Config.DebugWebDavLog = DebugCheck.IsChecked == true;
-        _vm.Config.AutoCheckUpdates = AutoUpdateCheck.IsChecked == true;
-
-        var newLanguage = LanguageBox.SelectedIndex == 1 ? Localization.English : Localization.Chinese;
-        if (newLanguage != _vm.Config.Language)
-        {
-            _vm.Config.Language = newLanguage;
-            Localization.Instance.Language = newLanguage;
-        }
+        if (draft.Language != Localization.Instance.Language)
+            Localization.Instance.Language = draft.Language;
 
         var autostart = AutostartCheck.IsChecked == true;
         if (autostart != AutoStartService.IsEnabled())
@@ -225,7 +219,6 @@ public partial class SettingsDialog : Window
             }
         }
 
-        _vm.ApplyConfigChange(_ => { });
         _vm.AppendLog(Localization.T("Set.Saved"));
         DialogResult = true;
     }

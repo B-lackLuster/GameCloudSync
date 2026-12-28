@@ -126,6 +126,72 @@ public class ConfigStoreTests : IDisposable
     }
 
     [Fact]
+    public void LockedConfig_RestoresEncryptedCredentialExactly()
+    {
+        var store = new ConfigStore(_dir);
+        var credentials = new SecretStore(_dir);
+        var config = new AppConfig { WebDavUrl = "https://old.test" };
+        store.Save(config, credentials, "test-old");
+        var before = File.ReadAllBytes(Path.Combine(_dir, Constants.CredFileName));
+        config.WebDavUrl = "https://new.test";
+        using (File.Open(store.ConfigPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var error = Record.Exception(() => store.Save(config, credentials, "test-new"));
+            Assert.True(error is IOException or UnauthorizedAccessException);
+        }
+        Assert.Equal(before, File.ReadAllBytes(Path.Combine(_dir, Constants.CredFileName)));
+        Assert.Equal("test-old", credentials.LoadPassword());
+        Assert.Equal("https://old.test", store.Load().WebDavUrl);
+        Assert.DoesNotContain("test-old", File.ReadAllText(store.BackupPath));
+        Assert.False(File.Exists(store.ConfigPath + ".tmp"));
+    }
+
+    [Fact]
+    public void CredentialWriteFailure_DoesNotCommitNewConfig()
+    {
+        var store = new ConfigStore(_dir);
+        var credentials = new SecretStore(_dir);
+        store.Save(new() { DefaultMaxBackups = 8 });
+        Directory.CreateDirectory(Path.Combine(_dir, Constants.CredFileName + ".tmp"));
+        Assert.ThrowsAny<IOException>(() =>
+            store.Save(new() { DefaultMaxBackups = 1 }, credentials, "test-pass"));
+        Assert.Equal(8, store.Load().DefaultMaxBackups);
+        Assert.Null(credentials.LoadPassword());
+    }
+
+    [Fact]
+    public void LegacyMigration_FailureKeepsOriginalUntilSuccessfulRetry()
+    {
+        var store = new ConfigStore(_dir);
+        var credentials = new SecretStore(_dir);
+        const string original = """{"webdav_password":"dummy-only","games":[],"other_option":"keep"}""";
+        File.WriteAllText(store.ConfigPath, original);
+        var obstacle = Directory.CreateDirectory(Path.Combine(_dir, Constants.CredFileName + ".tmp"));
+        Assert.ThrowsAny<IOException>(() => store.MigrateLegacyPassword(credentials));
+        Assert.Equal(original, File.ReadAllText(store.ConfigPath));
+        obstacle.Delete();
+        store.MigrateLegacyPassword(credentials);
+        Assert.Equal("dummy-only", credentials.LoadPassword());
+        Assert.Contains("other_option", File.ReadAllText(store.ConfigPath));
+        Assert.DoesNotContain("dummy-only", File.ReadAllText(store.ConfigPath));
+        Assert.DoesNotContain("dummy-only", File.ReadAllText(store.BackupPath));
+        store.MigrateLegacyPassword(credentials);
+        Assert.Equal("dummy-only", credentials.LoadPassword());
+    }
+
+    [Fact]
+    public void LegacyMigration_KeepsAlreadySavedPasswordAndRemovesPlaintext()
+    {
+        var store = new ConfigStore(_dir);
+        var credentials = new SecretStore(_dir);
+        Assert.True(credentials.SavePassword("already-stored"));
+        File.WriteAllText(store.ConfigPath, """{"webdav_password":"outdated","games":[]}""");
+        store.MigrateLegacyPassword(credentials);
+        Assert.Equal("already-stored", credentials.LoadPassword());
+        Assert.DoesNotContain("webdav_password", File.ReadAllText(store.ConfigPath));
+    }
+
+    [Fact]
     public void Load_NullGameEntry_IsDroppedNotFatal()
     {
         File.WriteAllText(Path.Combine(_dir, Constants.ConfigFileName),
