@@ -38,6 +38,12 @@ Release 零警告零错误，Core 387 + App 24 = 411 项通过。产物 `build/r
 
 Release 零警告零错误，Core 391 + App 28 = 419 项通过。产物 `build/round-3-import/GameCloudSync.exe`。通过文件占用、凭据写入失败、导入冲突、批次部分有效、迁移重试等测试。独立程序入口 6 项通过，新增的迁移检查使用虚构密码，确认主配置和备份都不再含该明文。配置与凭据是两个文件，无法保证两次写入之间突然断电也完成回滚。
 
+## 7. 防止保留策略误删
+
+定向测试复现了设备时钟偏差导致刚上传的备份被删，以及另一台电脑上传时误删对方版本。自动同步和监控上传会对照先前列表，新版本没有排在首位或出现并发变化时保留版本并提示人工核对，重启仍有效。WebDAV 发布成功但列表暂时看不到新版本时不清理。
+
+Release 零警告零错误，Core 396 + App 28 = 424 项通过。产物 `build/round-3-retention/GameCloudSync.exe`。独立副本 6 项入口检查通过。
+
 ## 复验命令
 
 在仓库根目录使用 PowerShell 7 和 .NET 9 SDK。运行入口验证前需要没有其他 GameCloudSync 实例，脚本会自行检查。每次新建独立目录，结束时仅停止本次副本，保留测试记录。
@@ -45,10 +51,10 @@ Release 零警告零错误，Core 391 + App 28 = 419 项通过。产物 `build/r
 ```powershell
 dotnet build GameCloudSync.CSharp/GameCloudSync.sln -c Release
 dotnet test GameCloudSync.CSharp/GameCloudSync.sln -c Release --no-build
-dotnet publish GameCloudSync.CSharp/src/GameCloudSync.App -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o build/round-3-rollback
-./scripts/test-portable.ps1 -Executable ./build/round-3-rollback/GameCloudSync.exe
+dotnet publish GameCloudSync.CSharp/src/GameCloudSync.App -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o build/round-3-retention
+./scripts/test-portable.ps1 -Executable ./build/round-3-retention/GameCloudSync.exe
 ```
 
 ## 后续与验证范围
 
-继续核对 WebDAV 不完整下载、断网与冲突、导入设置时的错误恢复。未连接真实云盘或 NAS，未使用用户存档。
+未连接真实云盘或 NAS，未使用用户存档。OneDrive 使用本地模拟目录，网络故障和并发响应使用模拟 WebDAV。实际入口验证使用托盘启动参数，窗口操作走桌面命令测试，没有逐个点击原生文件夹选择器、弹窗和托盘菜单。仍需真机双端长时间同步和不同 NAS 的兼容性验证。

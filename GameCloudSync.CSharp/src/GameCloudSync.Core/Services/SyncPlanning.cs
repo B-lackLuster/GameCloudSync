@@ -12,6 +12,7 @@ public sealed record SyncPlan(SyncStatus Status, BackupSource? Source, long Loca
     public bool NeedsManualSync { get; init; }
     public string GameName { get; init; } = "";
     public RestoreReview? Review { get; init; }
+    public IReadOnlyDictionary<string, string[]> Histories { get; init; } = new Dictionary<string, string[]>();
     public bool CanRestoreInBatch => Source is not null &&
         Status.Kind is SyncStatusKind.CloudNew or SyncStatusKind.Synced;
 
@@ -46,11 +47,13 @@ public sealed partial class BackupService
         var fingerprint = FileUtil.SaveFingerprint(game.Save);
         var local = FileUtil.GetLatestMTime(game.Save);
         var baseline = _baselines?.Get(game.Name) ?? 0;
-        if (_baselines?.NeedsManualSync(game.Name) == true)
-            return new SyncPlan(RollbackStatus(), null, local, 0, fingerprint, baseline, null, null,
+        if (_baselines?.NeedsManualSync(game.Name) == true || HistoryChanged(game, config))
+            return new SyncPlan(HistoryChanged(game, config) ? HistoryChangedStatus() : RollbackStatus(),
+                null, local, 0, fingerprint, baseline, null, null,
                 location.Save, location.CloudRoot, location.WebDavUrl, location.WebDavUsername,
                 location.Methods) { NeedsManualSync = true, GameName = location.Name };
         BackupSource? od = null, wd = null;
+        var histories = new Dictionary<string, string[]>();
         long odTime = 0, wdTime = 0;
         DateTime? last = null;
         if (oneDrive)
@@ -58,6 +61,7 @@ public sealed partial class BackupService
             if (!Directory.Exists(config.CloudRoot))
                 throw new IOException(Localization.T("Err.OneDriveRootMissing", config.CloudRoot));
             var names = await ListOneDriveBackupsAsync(game, config, ct);
+            histories[Constants.TargetOneDrive] = names.ToArray();
             if (names.Count > 0)
             {
                 od = new BackupSource(Constants.TargetOneDrive, Constants.MethodOneDrive,
@@ -69,6 +73,7 @@ public sealed partial class BackupService
         if (targets.Contains(Constants.TargetWebDav))
         {
             var entries = await ListWebDavBackupsOrThrowAsync(game, config, password, ct);
+            histories[Constants.TargetWebDav] = entries.Select(e => e.Name).ToArray();
             if (entries.Count > 0)
             {
                 wd = new BackupSource(Constants.TargetWebDav, Constants.MethodWebDav, entries[0].Name);
@@ -98,7 +103,8 @@ public sealed partial class BackupService
             throw new IOException(Localization.T("Sync.Recheck"));
         return new SyncPlan(status, source, local, source == od ? odTime : wdTime, fingerprint, baseline,
             od?.Path, wd?.Path, location.Save, location.CloudRoot, location.WebDavUrl, location.WebDavUsername,
-            location.Methods) { Review = review, GameName = location.Name, CloudVersionsDiffer = od != null && wd != null &&
+            location.Methods) { Review = review, Histories = histories, GameName = location.Name,
+                CloudVersionsDiffer = od != null && wd != null &&
                 Math.Abs(odTime - wdTime) > Constants.SyncThresholdSeconds };
     }
 
@@ -124,13 +130,15 @@ public sealed partial class BackupService
     {
         var allowed = new List<string>();
         var blocked = new BackupResult();
-        if (_baselines?.NeedsManualSync(game.Name) == true)
+        if (_baselines?.NeedsManualSync(game.Name) == true || HistoryChanged(game, config))
         {
             blocked.NeedsDecision = true;
-            blocked.Failures.Add(new BackupFailure("", Localization.T("Status.RollbackDetail")));
+            blocked.Failures.Add(new BackupFailure("", Localization.T(HistoryChanged(game, config)
+                ? "Err.HistoryChanged" : "Status.RollbackDetail")));
             return blocked;
         }
         var knownTimes = new List<long>();
+        var histories = new Dictionary<string, string[]>();
         var previous = _baselines?.Pending.Get(game, config);
         foreach (var target in TargetsFor(game, config))
         {
@@ -145,6 +153,13 @@ public sealed partial class BackupService
                     BackupMethods = [target == Constants.TargetOneDrive ? Constants.MethodOneDrive : Constants.MethodWebDav]
                 };
                 var plan = await PlanSyncAsync(endpoint, config, password, ct: ct);
+                if (plan.NeedsManualSync)
+                {
+                    blocked.NeedsDecision = true;
+                    blocked.Failures.Add(new BackupFailure(target, plan.Status.Detail ?? plan.Status.Text));
+                    return blocked;
+                }
+                histories[target] = plan.Histories[target];
                 if (previous != null && previous.Completed.TryGetValue(target, out var ours))
                 {
                     // Only our exact previously published version may be treated as a partial success.
@@ -201,13 +216,16 @@ public sealed partial class BackupService
             return blocked;
         }
         var result = await RunBackupAsync(game, config, password, log, allowed, ct,
-            rememberSync: !blocked.HasFailures);
+            rememberSync: !blocked.HasFailures, histories: histories);
         result.Failures.AddRange(blocked.Failures);
         return result;
     }
 
     private static SyncStatus RollbackStatus() => new(Localization.T("Status.Rollback"), SyncStatusKind.Conflict,
         Detail: Localization.T("Status.RollbackDetail"));
+
+    private static SyncStatus HistoryChangedStatus() => new(Localization.T("Status.HistoryChanged"),
+        SyncStatusKind.Conflict, Detail: Localization.T("Err.HistoryChanged"));
 
     private SyncStatus CompareVersions(GameConfig game, long local, long odTime, long wdTime,
         bool hasOdVersion, bool hasWdVersion, DateTime? last)

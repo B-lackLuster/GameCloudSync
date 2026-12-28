@@ -12,7 +12,7 @@ namespace GameCloudSync.Core.Services;
 internal sealed class PendingBackupStore(string dataDir)
 {
     internal sealed record Published(string Name, long MTime, string Fingerprint);
-    internal sealed record Entry(string Location, Dictionary<string, Published> Completed);
+    internal sealed record Entry(string Location, Dictionary<string, Published> Completed, bool HistoryChanged = false);
 
     private readonly string _path = Path.Combine(dataDir, Constants.RetryStateFileName);
     private readonly object _lock = new();
@@ -41,11 +41,21 @@ internal sealed class PendingBackupStore(string dataDir)
                 return;
             }
             var old = Get(game, config);
+            if (old?.HistoryChanged == true) return;
             if (result.NeedsDecision && old == null) return;
             var completed = old == null ? new Dictionary<string, Published>() : new(old.Completed);
             foreach (var (target, version) in result.PublishedVersions)
                 completed[target] = version;
             Items()[game.Name] = new Entry(Location(game, config), completed);
+            Save(log);
+        }
+    }
+
+    public void MarkHistoryChanged(GameConfig game, AppConfig config, Action<string> log)
+    {
+        lock (_lock)
+        {
+            Items()[game.Name] = new Entry(Location(game, config), [], HistoryChanged: true);
             Save(log);
         }
     }

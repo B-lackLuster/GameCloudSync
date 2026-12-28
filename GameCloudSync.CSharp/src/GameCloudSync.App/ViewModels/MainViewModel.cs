@@ -940,7 +940,7 @@ public sealed partial class MainViewModel : ObservableObject
             throw new IOException(Localization.T("Sync.Recheck"));
         AppendLog(Localization.T(wasConflict ? "Log.ConflictKeepLocal" : "Log.AutoSyncUpload", game.Name));
         var result = await _backupService.RunBackupAsync(game, _config, _webDavPassword, AppendLog,
-            preservePrevious: wasConflict);
+            preservePrevious: wasConflict, histories: plan.Histories);
         RunOnUi(() =>
         {
             var item = Games.FirstOrDefault(g => ReferenceEquals(g.Game, game));

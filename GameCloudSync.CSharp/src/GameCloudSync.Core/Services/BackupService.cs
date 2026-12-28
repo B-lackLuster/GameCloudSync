@@ -50,7 +50,10 @@ public sealed partial class BackupService
     }
 
     public bool HasPendingBackup(GameConfig game, AppConfig config) =>
-        _baselines?.Pending.Get(game, config) != null;
+        _baselines?.Pending.Get(game, config) is { HistoryChanged: false };
+
+    public bool HistoryChanged(GameConfig game, AppConfig config) =>
+        _baselines?.Pending.Get(game, config)?.HistoryChanged == true;
 
     // ---------------- Backup ----------------
 
@@ -83,7 +86,8 @@ public sealed partial class BackupService
         IReadOnlyCollection<string>? onlyTargets = null,
         CancellationToken ct = default,
         bool rememberSync = true,
-        bool preservePrevious = false)
+        bool preservePrevious = false,
+        IReadOnlyDictionary<string, string[]>? histories = null)
     {
         var result = new BackupResult();
         var targets = TargetsFor(game, config).Where(t => onlyTargets is null || onlyTargets.Contains(t)).ToList();
@@ -181,7 +185,14 @@ public sealed partial class BackupService
                 {
                     try
                     {
-                        await CleanupOneDriveBackupsAsync(game.Name, config.CloudRoot, limit, ct);
+                        await CleanupOneDriveBackupsAsync(game.Name, config.CloudRoot, limit, ct,
+                            result.PublishedVersions[Constants.TargetOneDrive].Name,
+                            histories?.GetValueOrDefault(Constants.TargetOneDrive));
+                    }
+                    catch (HistoryChangedException ex)
+                    {
+                        result.NeedsDecision = true;
+                        Fail(Constants.TargetOneDrive, ex.Message);
                     }
                     catch (Exception ex) when (!IsCancelled(ex, ct))
                     {
@@ -190,7 +201,7 @@ public sealed partial class BackupService
                 }
             }
 
-            if (toWebDav)
+            if (toWebDav && !result.NeedsDecision)
             {
                 WebDavClient? wc = null;
                 try
@@ -211,7 +222,14 @@ public sealed partial class BackupService
                     {
                         try
                         {
-                            await CleanupWebDavBackupsAsync(wc, game.Name, limit, ct);
+                            await CleanupWebDavBackupsAsync(wc, game.Name, limit, ct,
+                                result.PublishedVersions[Constants.TargetWebDav].Name,
+                                histories?.GetValueOrDefault(Constants.TargetWebDav));
+                        }
+                        catch (HistoryChangedException ex)
+                        {
+                            result.NeedsDecision = true;
+                            Fail(Constants.TargetWebDav, ex.Message);
                         }
                         catch (Exception ex) when (!IsCancelled(ex, ct))
                         {
@@ -235,9 +253,12 @@ public sealed partial class BackupService
 
         if (result.Succeeded.Count > 0)
         {
+            if (result.NeedsDecision)
+                _baselines?.Pending.MarkHistoryChanged(game, config, log);
             if (rememberSync && !result.HasFailures)
                 RememberSynced(game, publishedMTime);
-            log(Localization.T("Log.BackupSucceeded", game.Name, string.Join(", ", result.Succeeded)));
+            if (!result.NeedsDecision)
+                log(Localization.T("Log.BackupSucceeded", game.Name, string.Join(", ", result.Succeeded)));
         }
         return result;
     }
@@ -766,6 +787,8 @@ public sealed partial class BackupService
             return Problem(Localization.T("Status.PathInvalid"), overlap);
         if (_baselines?.NeedsManualSync(game.Name) == true)
             return RollbackStatus();
+        if (HistoryChanged(game, config))
+            return HistoryChangedStatus();
         if (hasOneDrive && !Directory.Exists(config.CloudRoot))
             return Problem(Localization.T("Status.OneDriveMissing"),
                 Localization.T("Err.OneDriveRootMissing", config.CloudRoot));
@@ -916,7 +939,22 @@ public sealed partial class BackupService
 
     // ---------------- Cleanup ----------------
 
-    public Task CleanupOneDriveBackupsAsync(string gameName, string cloudRoot, int maxBackups, CancellationToken ct = default)
+    private sealed class HistoryChangedException() : IOException(Localization.T("Err.HistoryChanged"));
+
+    // Comparing just the newest timestamp would miss a concurrent upload from a PC with a slower clock.
+    // Some servers return a stale listing immediately after MOVE. Never prune from such a listing.
+    private static bool SafeToPrune(IReadOnlyList<string> names, string? published, string[]? earlier)
+    {
+        if (published == null) return true;
+        if (!names.Contains(published, StringComparer.Ordinal)) return false;
+        if (names[0] != published ||
+            (earlier != null && !new HashSet<string>(earlier, StringComparer.Ordinal).SetEquals(names.Skip(1))))
+            throw new HistoryChangedException();
+        return true;
+    }
+
+    public Task CleanupOneDriveBackupsAsync(string gameName, string cloudRoot, int maxBackups, CancellationToken ct = default,
+        string? published = null, string[]? earlier = null)
     {
         if (maxBackups <= 0)
             maxBackups = Constants.DefaultMaxBackups;
@@ -933,12 +971,15 @@ public sealed partial class BackupService
             try { FileUtil.DeleteDirectorySafe(stale); } catch { /* retried next time */ }
         }
 
-        var backups = Directory.EnumerateDirectories(gameCloudDir)
-            .Where(d => BackupName.IsManaged(Path.GetFileName(d)))
+        var versions = Directory.EnumerateDirectories(gameCloudDir)
+            .Where(d => BackupName.IsFolderName(Path.GetFileName(d)))
             .OrderBy(SafeDirMTime)
             .ThenBy(d => BackupName.Sequence(Path.GetFileName(d)))
             .ThenBy(d => d, StringComparer.Ordinal)
             .ToList();
+        if (!SafeToPrune(versions.Select(d => Path.GetFileName(d)).Reverse().ToList(), published, earlier))
+            throw new HistoryChangedException();
+        var backups = versions.Where(d => BackupName.IsManaged(Path.GetFileName(d))).ToList();
         var excess = backups.Count - maxBackups;
         for (var i = 0; i < excess; i++)
         {
@@ -948,17 +989,20 @@ public sealed partial class BackupService
         return Task.CompletedTask;
     }
 
-    public async Task CleanupWebDavBackupsAsync(WebDavClient wc, string gameName, int maxBackups, CancellationToken ct = default)
+    public async Task CleanupWebDavBackupsAsync(WebDavClient wc, string gameName, int maxBackups, CancellationToken ct = default,
+        string? published = null, string[]? earlier = null)
     {
         if (maxBackups <= 0)
             maxBackups = Constants.DefaultMaxBackups;
         var items = await wc.ListChildrenAsync(gameName, ct);
+        var versions = PublishedFolders(items).Select(i => i.Name).ToList();
+        if (!SafeToPrune(versions, published, earlier)) return;
         foreach (var stale in items.Where(i => i.Href.EndsWith('/')).Select(i => i.Name).Where(IsStaleIncomplete))
         {
             try { await wc.DeleteCollectionAsync($"{gameName}/{stale}", ct); } catch { /* retried next time */ }
         }
 
-        var names = PublishedFolders(items).Select(i => i.Name).Where(BackupName.IsManaged).ToList();
+        var names = versions.Where(BackupName.IsManaged).ToList();
         for (var i = names.Count - 1; i >= maxBackups; i--)
         {
             ct.ThrowIfCancellationRequested();

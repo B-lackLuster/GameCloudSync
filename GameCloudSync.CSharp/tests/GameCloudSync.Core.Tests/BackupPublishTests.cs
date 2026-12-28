@@ -222,6 +222,88 @@ public sealed class BackupPublishTests : IDisposable
     }
 
     [Fact]
+    public async Task OneDrive_ClockSkewDoesNotRemoveTheJustPublishedBackup()
+    {
+        var game = Game("onedrive");
+        game.MaxBackups = 1;
+        var config = new AppConfig { CloudRoot = _cloud };
+        var future = Directory.CreateDirectory(Path.Combine(_cloud, "game", "save_20260101_120000")).FullName;
+        File.WriteAllText(Path.Combine(future, "other"), "another PC");
+        Directory.SetLastWriteTimeUtc(future, DateTime.UtcNow.AddDays(1));
+        var state = new SyncBaselineStore(_root);
+        state.Set(game.Name, 1234);
+        var result = await new BackupService(baselines: state).RunBackupAsync(game, config, "", _ => { });
+        var versions = Directory.GetDirectories(Path.Combine(_cloud, "game"));
+        Assert.Equal(2, versions.Length);
+        Assert.True(result.NeedsDecision);
+        Assert.Equal(1234, state.Get(game.Name));
+        var reopened = new BackupService(baselines: new SyncBaselineStore(_root));
+        Assert.True(reopened.HistoryChanged(game, config));
+        Assert.True((await reopened.PlanSyncAsync(game, config, "")).NeedsManualSync);
+        Assert.False(reopened.HasPendingBackup(game, config));
+        var guarded = await reopened.RunGuardedBackupAsync(game, config, "", _ => { });
+        Assert.Empty(guarded.Succeeded);
+        Assert.True(guarded.NeedsDecision);
+        Assert.Equal(2, Directory.GetDirectories(Path.Combine(_cloud, "game")).Length);
+        Assert.Equal("another PC", File.ReadAllText(Path.Combine(future, "other")));
+        Assert.Equal(12, Directory.GetFiles(Assert.Single(versions, v => v != future)).Length);
+    }
+
+    [Theory]
+    [InlineData("stale")]
+    [InlineData("newer")]
+    [InlineData("concurrent")]
+    [InlineData("unchanged")]
+    public async Task WebDav_PrunesOnlyAfterSeeingOwnVersionAndTheSamePredecessor(string mode)
+    {
+        var server = new FakeWebDavServer();
+        var config = new AppConfig { WebDavUrl = server.Url };
+        var game = Game("webdav");
+        game.MaxBackups = 1;
+        const string prior = "/dav/game/save_20000101_000000_mtime1000/";
+        const string old = "/dav/game/save_19990101_000000_mtime900/";
+        const string concurrent = "/dav/game/save_20020101_000000_mtime2000/";
+        const string ahead = "/dav/game/save_20990101_000000_mtime3000/";
+        server.Respond = req =>
+        {
+            if (req.Method.Method != "PROPFIND") return Task.FromResult<HttpResponseMessage?>(null);
+            var published = server.Requests.LastOrDefault(r => r.Method == "MOVE")?.Destination;
+            var listing = published == null || mode == "stale" ? FakeWebDavServer.Listing(prior, old)
+                : mode switch
+                {
+                    "newer" => FakeWebDavServer.Listing(published, ahead, prior, old),
+                    "concurrent" => FakeWebDavServer.Listing(prior, concurrent, published, old),
+                    _ => FakeWebDavServer.Listing(prior, published, old)
+                };
+            return Task.FromResult<HttpResponseMessage?>(listing);
+        };
+        var state = new SyncBaselineStore(_root);
+        state.Set(game.Name, 1000);
+        var result = await server.CreateBackupService(baselines: state).RunGuardedBackupAsync(game, config, "", _ => { });
+        var deleted = server.Requests.Where(r => r.Method == "DELETE").Select(r => r.Path).ToList();
+        if (mode == "unchanged")
+        {
+            Assert.Equal(new[] { old, prior }, deleted);
+            Assert.False(result.HasFailures);
+            return;
+        }
+        Assert.Empty(deleted);
+        if (mode != "stale")
+        {
+            Assert.True(result.NeedsDecision);
+            Assert.True(result.HasFailures);
+            Assert.Equal(1000, state.Get(game.Name));
+            var reopened = server.CreateBackupService(baselines: new SyncBaselineStore(_root));
+            Assert.True(reopened.HistoryChanged(game, config));
+            server.Requests.Clear();
+            Assert.True((await reopened.RunGuardedBackupAsync(game, config, "", _ => { })).NeedsDecision);
+            Assert.Empty(server.Requests);
+            reopened.RememberSynced(game, 4000);
+            Assert.False(reopened.HistoryChanged(game, config));
+        }
+    }
+
+    [Fact]
     public async Task OneDrive_EqualDirectoryTimes_LatestAndPruningAgreeAndLeaveUnmanagedFoldersAlone()
     {
         var root = Path.Combine(_cloud, "game");
